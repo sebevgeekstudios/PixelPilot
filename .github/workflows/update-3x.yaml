@@ -1,0 +1,108 @@
+name: update my 3X
+
+on:
+  schedule:
+    - cron: "23 9 * * *"  # once a day, UTC
+  push:
+    branches: [x3-tools]  # a new patch
+  workflow_dispatch:
+    inputs:
+      force:
+        description: Build again even if nothing is new
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: update-my-3x
+
+jobs:
+  check:
+    if: github.repository != 'sunnypilot/sunnypilot'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    outputs:
+      needed: ${{ steps.look.outputs.needed }}
+      staging: ${{ steps.look.outputs.staging }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: tools
+          persist-credentials: false
+
+      - name: Look for a new staging
+        id: look
+        env:
+          FORK: ${{ github.server_url }}/${{ github.repository }}
+          FORCE: ${{ inputs.force || false }}
+        run: tools/x3/look.sh "$FORK"
+
+      - name: Put the patch on it
+        if: steps.look.outputs.needed == 'true'
+        env:
+          STAGING: ${{ steps.look.outputs.staging }}
+        run: tools/x3/build.sh "$STAGING" "$RUNNER_TEMP/built"
+
+      - name: Get the source staging was made from
+        if: steps.look.outputs.needed == 'true'
+        uses: actions/checkout@v7
+        with:
+          repository: sunnypilot/sunnypilot
+          ref: ${{ steps.look.outputs.source }}
+          submodules: recursive
+          path: source
+          persist-credentials: false
+
+      - name: Put the patch on the source too
+        if: steps.look.outputs.needed == 'true'
+        run: |
+          git -C source apply --index --whitespace=nowarn "$PWD/tools/x3/3x.patch"
+          tools/x3/same.sh "$RUNNER_TEMP/built" source
+
+      - name: Set up sunnypilot
+        if: steps.look.outputs.needed == 'true'
+        working-directory: source
+        env:
+          CI: 1
+          GIT_CONFIG_COUNT: 1
+          GIT_CONFIG_KEY_0: lfs.fetchexclude
+          GIT_CONFIG_VALUE_0: openpilot/selfdrive/modeld/models/big_driving_tinygrad.pkl
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends libgles2 libegl1
+          ./tools/op.sh setup
+          source .venv/bin/activate
+          scons -j"$(nproc)" --minimal openpilot/common msgq_repo openpilot/cereal
+
+      - name: Test it
+        if: steps.look.outputs.needed == 'true'
+        working-directory: source
+        env:
+          CI: 1
+          RAYLIB_BACKEND: headless
+        run: |
+          source .venv/bin/activate
+          ../tools/x3/check.sh
+
+  publish:
+    needs: check
+    if: needs.check.outputs.needed == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write  # the only job that may change your fork, and it runs none of the code
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: tools
+          persist-credentials: false
+      - name: Publish the branch for the 3X
+        env:
+          STAGING: ${{ needs.check.outputs.staging }}
+          GH_TOKEN: ${{ github.token }}
+          FORK: ${{ github.server_url }}/${{ github.repository }}
+        run: |
+          tools/x3/build.sh "$STAGING" "$RUNNER_TEMP/built"
+          git config --global credential.helper '!f() { echo username=x-access-token; echo "password=$GH_TOKEN"; }; f'
+          tools/x3/publish.sh "$RUNNER_TEMP/built" "$FORK"
