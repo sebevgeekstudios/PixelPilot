@@ -3039,10 +3039,10 @@ index 0000000..faa95c3
 +    self.assertEqual(birthday_of([12, 31]), (12, 31))
 diff --git a/openpilot/selfdrive/ui/sunnypilot/tests/test_pixel_scene.py b/openpilot/selfdrive/ui/sunnypilot/tests/test_pixel_scene.py
 new file mode 100644
-index 0000000..4818d08
+index 0000000..9a26ff8
 --- /dev/null
 +++ b/openpilot/selfdrive/ui/sunnypilot/tests/test_pixel_scene.py
-@@ -0,0 +1,104 @@
+@@ -0,0 +1,118 @@
 +"""
 +Copyright (c) 2021-, sunnypilot, and a number of other contributors.
 +
@@ -3095,6 +3095,20 @@ index 0000000..4818d08
 +    right = scene.paint_car_only(0, 0).copy()
 +    self.assertEqual(right[:4].max(), 0)  # nothing above the car, so the name has room
 +    np.testing.assert_array_equal(scene.paint_car_only(0, 0, left=True), right[:, ::-1])
++
++  def test_wheels_never_make_a_hooked_cross(self):
++    """A shape which looks the same after a quarter turn could be one. Neither wheel may come near that, anywhere in a turn, facing either way."""
++    scene = p.PixelScene(1120, 272, p.PLAIN_WINTER, 20 / 34, 50 / 140)
++    for left in (False, True):
++      for step in range(360):
++        image = scene.paint_car_only(0, step / 360 * 2 * np.pi * 6.5, left)
++        for wheel in p.WHEELS:
++          x, y = scene.car_x + wheel, scene.road + 5
++          x = scene.w - 1 - x if left else x
++          rim = image[y - 4:y + 5, x - 4:x + 5].sum(axis=2)
++          holes = (rim < 200) & (np.hypot(*np.mgrid[-4:5, -4:5]) < 4.6)
++          self.assertGreater(holes.sum(), 10)
++          self.assertGreaterEqual((holes != np.rot90(holes)).sum(), 12, (left, step, wheel))
 +
 +  def test_no_holiday_while_the_clock_is_unset(self):
 +    with patch.object(p, "system_time_valid", return_value=False):
@@ -4895,10 +4909,10 @@ index 0000000..ec6e14d
 +    rl.rl_pop_matrix()
 diff --git a/openpilot/system/ui/sunnypilot/widgets/pixel_scene.py b/openpilot/system/ui/sunnypilot/widgets/pixel_scene.py
 new file mode 100644
-index 0000000..f0794ef
+index 0000000..254aa6e
 --- /dev/null
 +++ b/openpilot/system/ui/sunnypilot/widgets/pixel_scene.py
-@@ -0,0 +1,611 @@
+@@ -0,0 +1,612 @@
 +"""
 +Copyright (c) 2021-, sunnypilot, and a number of other contributors.
 +
@@ -5422,8 +5436,9 @@ index 0000000..f0794ef
 +      tire[far < 6.5] = (15, 17, 24)
 +      rim = far < 4.6
 +      tire[rim] = lit((176, 184, 198))
-+      slots = np.cos(4 * (np.arctan2(down, across) - travel / 6.5))
-+      tire[rim & (far > 1.5) & (far < 3.7) & (slots < -0.2)] = lit((40, 45, 58))  # square holes, which turn with it
++      # Holes which turn with it. Five, never four: in cells this large, four turn into a hooked cross. Parked, they stand upright
++      slots = np.cos(5 * (np.arctan2(down, across) - travel / 6.5 - math.pi / 10))
++      tire[rim & (far > 1.5) & (far < 3.7) & (slots < 0.1)] = lit((40, 45, 58))
 +    # square lamps
 +    red, white = mix((120, 24, 34), (255, 56, 60), lamps), mix((186, 194, 206), (255, 252, 236), lamps)
 +    self._box(x0, ground - 16, 5, 4, black)
