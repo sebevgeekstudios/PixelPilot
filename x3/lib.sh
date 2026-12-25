@@ -4,7 +4,7 @@ X3="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PATCH="$X3/3x.patch"
 UPSTREAM="${UPSTREAM:-https://github.com/sunnypilot/sunnypilot}"
 UPSTREAM_BRANCH="${UPSTREAM_BRANCH:-staging}"
-MINE="${MINE:-pixel-3x}"
+MINE="${MINE:-pixelpilot}"
 
 fail() { echo "::error::$*" >&2; exit 1; }
 is_sha() { [[ "$1" =~ ^[0-9a-f]{40}$ ]]; }
