@@ -62,6 +62,15 @@ with OpenpilotPrefix():
   from openpilot.selfdrive.ui.widgets.offroad_alerts import AlertData
   h.offroad_alert.sorted_alerts=[AlertData("x","Update failed. Try again.",1,True)]; h.alert_count=1; run(.1); tap("alert_button"); assert h.current_state.name=="ALERTS"
   h._set_state(type(h.current_state).HOME); h.offroad_alert.sorted_alerts=[]; h.alert_count=0; print("a tap on an alert opens it")
+  # an update that is ready: the prompt and the settings tell what is in it, and not what sunnypilot's changelog says
+  from openpilot.sunnypilot.selfdrive.ui import update_notes as un
+  up=tempfile.mkdtemp(); os.environ["UPDATER_STAGING_ROOT"]=up; os.makedirs(os.path.dirname(f"{up}/finalized/{un.HERE}"))
+  open(f"{up}/finalized/{un.HERE}","w").write(f"NOTES = ({un.NOTES[0][0]+1}, ('Something new',)),\n")
+  P=ui_state.params
+  for k,v in (("UpdaterCurrentDescription","2026.003.000 / pixelpilot / 1111111 / Dec 25"),("UpdaterNewDescription","2026.003.000 / pixelpilot / 2222222 / Dec 26"),("UpdaterNewReleaseNotes",b"<h1>sunnypilot Version 2026.002.000</h1>"),("UpdateAvailable",True)): P.put(k,v,block=True)
+  assert h.update_alert.refresh(); h.update_available=True; h._set_state(type(h.current_state).UPDATE); run(.3)
+  words=[e.content for e in h.update_alert._html_renderer.elements]; assert words[0]=="PixelPilot update" and any("Something new" in w for w in words) and not any("2026.002" in w for w in words), words
+  h._set_state(type(h.current_state).HOME); P.put_bool("UpdateAvailable",False,block=True); h.update_available=False; run(.1); print("the update prompt tells what is in the update")
   from openpilot.selfdrive.ui.sunnypilot.layouts.settings.settings import PanelType
   from openpilot.selfdrive.ui.sunnypilot.layouts import parked_screens as ps
   from openpilot.selfdrive.ui.sunnypilot.layouts.settings.pixelpilot import PixelPilotLayout

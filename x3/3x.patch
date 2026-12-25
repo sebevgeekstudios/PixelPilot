@@ -56,6 +56,37 @@ index 4e6634f..348cfdf 100644
  
      desc_x = welcome_x
      # TODO: Label doesn't top align when wrapping
+diff --git a/openpilot/selfdrive/ui/layouts/settings/software.py b/openpilot/selfdrive/ui/layouts/settings/software.py
+index e4bc928..291eacf 100644
+--- a/openpilot/selfdrive/ui/layouts/settings/software.py
++++ b/openpilot/selfdrive/ui/layouts/settings/software.py
+@@ -3,6 +3,7 @@ import time
+ import datetime
+ from openpilot.common.time_helpers import system_time_valid
+ from openpilot.selfdrive.ui.ui_state import ui_state
++from openpilot.sunnypilot.selfdrive.ui.update_notes import update_notes
+ from openpilot.system.ui.lib.application import gui_app
+ from openpilot.system.ui.lib.multilang import tr, trn
+ from openpilot.system.ui.widgets import Widget, DialogResult
+@@ -94,7 +95,7 @@ class SoftwareLayout(Widget):
+ 
+     # Update current version and release notes
+     current_desc = ui_state.params.get("UpdaterCurrentDescription") or ""
+-    current_release_notes = (ui_state.params.get("UpdaterCurrentReleaseNotes") or b"").decode("utf-8", "replace")
++    current_release_notes = update_notes.about_current(current_desc)
+     self._version_item.action_item.set_text(current_desc)
+     self._version_item.set_description(current_release_notes)
+ 
+@@ -144,7 +145,8 @@ class SoftwareLayout(Widget):
+     self._install_btn.set_visible(ui_state.is_offroad() and update_available)
+     if update_available:
+       new_desc = ui_state.params.get("UpdaterNewDescription") or ""
+-      new_release_notes = (ui_state.params.get("UpdaterNewReleaseNotes") or b"").decode("utf-8", "replace")
++      new_release_notes = update_notes.about_update((ui_state.params.get("UpdaterNewReleaseNotes") or b"").decode("utf-8", "replace").strip(),
++                                                    new_desc, current_desc)
+       self._install_btn.action_item.set_text(tr("INSTALL"))
+       self._install_btn.action_item.set_value(new_desc)
+       self._install_btn.set_description(new_release_notes)
 diff --git a/openpilot/selfdrive/ui/layouts/sidebar.py b/openpilot/selfdrive/ui/layouts/sidebar.py
 index 9d36db9..5534684 100644
 --- a/openpilot/selfdrive/ui/layouts/sidebar.py
@@ -3497,6 +3528,83 @@ index 0000000..04a8005
 +  def test_slow_from_the_start_is_not_traffic(self):
 +    self.drive(900, 6)
 +    assert self.watch.seconds is None
+diff --git a/openpilot/selfdrive/ui/sunnypilot/tests/test_update_notes.py b/openpilot/selfdrive/ui/sunnypilot/tests/test_update_notes.py
+new file mode 100644
+index 0000000..7505bcf
+--- /dev/null
++++ b/openpilot/selfdrive/ui/sunnypilot/tests/test_update_notes.py
+@@ -0,0 +1,71 @@
++"""
++Copyright (c) 2021-, sunnypilot, and a number of other contributors.
++
++This file is part of sunnypilot and is licensed under the MIT License.
++See the LICENSE.md file in the root directory for more details.
++"""
++import os
++import tempfile
++import unittest
++from unittest.mock import patch
++
++from openpilot.common.basedir import BASEDIR
++from openpilot.sunnypilot.selfdrive.ui import update_notes as u
++
++STOCK = "<h1>sunnypilot Version 2026.002.000 (2026-06-28)</h1>\n<ul><li>theirs</li></ul>"
++HAVE = "2026.003.000 / pixelpilot / 1111111 / Dec 25"
++NEXT = "2026.003.000 / pixelpilot / 2222222 / Dec 26"
++
++
++class TestUpdateNotes(unittest.TestCase):
++  def setUp(self):
++    folder = tempfile.TemporaryDirectory()
++    self.addCleanup(folder.cleanup)
++    self.file = os.path.join(folder.name, "finalized", u.HERE)
++    os.makedirs(os.path.dirname(self.file))
++    changed = patch.dict(os.environ, {"UPDATER_STAGING_ROOT": folder.name})
++    changed.start()
++    self.addCleanup(changed.stop)
++
++  def about(self, text: str | None, stock: str = STOCK, description: str = NEXT) -> str:
++    if text is not None:
++      with open(self.file, "w") as f:
++        f.write(text)
++    return u.UpdateNotes().about_update(stock, description, HAVE)
++
++  def test_only_what_you_do_not_have_yet(self):
++    with patch.object(u, "NOTES", ((2, ("old",)), (1, ("older",)))):
++      page = self.about('import nothing_there\nNOTES = ((4, ("Newest & best",)), (3, ("newer",)), (2, ("old",)))\nraise SystemExit')
++    self.assertEqual(page, "<h1>PixelPilot update</h1><p>Based on sunnypilot 2026.003.000</p><ul><li>Newest &amp; best</li><li>newer</li></ul>")
++
++  def test_nothing_new_in_pixelpilot(self):
++    page = self.about(f"NOTES = {u.NOTES!r}")
++    self.assertIn("Nothing new in PixelPilot itself", page)
++    self.assertNotIn("2026.002.000", page)
++
++  def test_sunnypilots_notes_come_along_once_they_are_about_this_version(self):
++    description, stock = NEXT.replace("2026.003", "2026.004"), STOCK.replace("2026.002", "2026.004")
++    self.assertTrue(self.about(f"NOTES = {u.NOTES!r}", stock, description).endswith(stock))
++    self.assertNotIn("theirs", self.about(None, STOCK, description))
++
++  def test_sunnypilots_notes_when_there_are_none_of_ours(self):
++    for text in (None, "", "NOTES = 3", "NOTES = [open('/etc/hosts')]", "NOTES = (", "\0"):
++      self.assertEqual(self.about(text), STOCK, text)
++
++  def test_asks_the_disk_once_for_each_update(self):
++    notes = u.UpdateNotes()
++    with patch.object(u, "read_notes", return_value=u.NOTES) as read:
++      for description in (NEXT, NEXT, NEXT.replace("2222222", "3333333")):
++        notes.about_update(STOCK, description, HAVE)
++    self.assertEqual(read.call_count, 2)
++
++  def test_the_real_ones(self):
++    self.assertEqual(u.read_notes(os.path.join(BASEDIR, u.HERE)), u.NOTES)  # an update finds them where this version looks
++    numbers = [number for number, _ in u.NOTES]
++    self.assertEqual(numbers, sorted(set(numbers), reverse=True))
++    self.assertTrue(all(lines for _, lines in u.NOTES))
++    self.assertIn(u.NOTES[0][1][0], u.UpdateNotes.about_current(HAVE))
++
++
++if __name__ == "__main__":
++  unittest.main()
 diff --git a/openpilot/selfdrive/ui/sunnypilot/tests/test_wordmark.py b/openpilot/selfdrive/ui/sunnypilot/tests/test_wordmark.py
 new file mode 100644
 index 0000000..e0946cc
@@ -3578,6 +3686,46 @@ index 2fe4147..8a797aa 100644
  
    def onroad_brightness_handle_alerts(self, _ui_state, alert):
      if not _ui_state.received_since_started("carState"):
+diff --git a/openpilot/selfdrive/ui/widgets/offroad_alerts.py b/openpilot/selfdrive/ui/widgets/offroad_alerts.py
+index bb51490..6f9afb4 100644
+--- a/openpilot/selfdrive/ui/widgets/offroad_alerts.py
++++ b/openpilot/selfdrive/ui/widgets/offroad_alerts.py
+@@ -13,6 +13,7 @@ from openpilot.system.ui.lib.wrap_text import wrap_text
+ from openpilot.system.ui.widgets import Widget
+ from openpilot.system.ui.widgets.html_render import HtmlRenderer
+ from openpilot.selfdrive.selfdrived.alertmanager import OFFROAD_ALERTS
++from openpilot.sunnypilot.selfdrive.ui.update_notes import update_notes
+ 
+ 
+ class AlertColors:
+@@ -313,7 +314,6 @@ class UpdateAlert(AbstractAlert):
+   def __init__(self):
+     super().__init__(has_reboot_btn=True)
+     self.release_notes = ""
+-    self._wrapped_release_notes = ""
+     self._cached_content_height: float = 0.0
+     self._html_renderer = HtmlRenderer(text="")
+ 
+@@ -323,6 +323,8 @@ class UpdateAlert(AbstractAlert):
+ 
+     if update_available:
+       self.release_notes = (self.params.get("UpdaterNewReleaseNotes") or b"").decode("utf8").strip()
++      self.release_notes = update_notes.about_update(self.release_notes, self.params.get("UpdaterNewDescription") or "",
++                                                     self.params.get("UpdaterCurrentDescription") or "")
+       self._html_renderer.parse_html_content(self.release_notes or no_release_notes)
+       self._cached_content_height = 0
+     else:
+@@ -335,9 +337,7 @@ class UpdateAlert(AbstractAlert):
+       return 100
+ 
+     if self._cached_content_height == 0:
+-      self._wrapped_release_notes = self.release_notes
+-      size = measure_text_cached(gui_app.font(FontWeight.NORMAL), self._wrapped_release_notes, AlertConstants.FONT_SIZE)
+-      self._cached_content_height = max(size.y + 60, 100)
++      self._cached_content_height = max(self._html_renderer.get_total_height(int(self.content_rect.width - 60)) + 60, 100)
+ 
+     return self._cached_content_height
+ 
 diff --git a/openpilot/sunnypilot/selfdrive/ui/car_name.py b/openpilot/sunnypilot/selfdrive/ui/car_name.py
 new file mode 100644
 index 0000000..d9a16ea
@@ -4873,6 +5021,103 @@ index 0000000..c097520
 +    assert self._crawled is not None
 +    return (LEAST_MOVED < self._moved < self._crawled * (CRAWL if limit_known else CRAWL_NO_LIMIT) and
 +            self._behind_a_car > CAR_AHEAD_SHARE * self._crawled)
+diff --git a/openpilot/sunnypilot/selfdrive/ui/update_notes.py b/openpilot/sunnypilot/selfdrive/ui/update_notes.py
+new file mode 100644
+index 0000000..0c7eb03
+--- /dev/null
++++ b/openpilot/sunnypilot/selfdrive/ui/update_notes.py
+@@ -0,0 +1,91 @@
++"""
++Copyright (c) 2021-, sunnypilot, and a number of other contributors.
++
++This file is part of sunnypilot and is licensed under the MIT License.
++See the LICENSE.md file in the root directory for more details.
++
++What a PixelPilot update brings, for the update prompt and the software settings. sunnypilot shows the top of its changelog
++there, which knows nothing of PixelPilot and is about an older version than the one on staging.
++
++The version you have shows the prompt for one you do not have yet. So it reads the NOTES of the update that was downloaded,
++out of this very file in there. They are only read, never run. Without them, as on another branch, sunnypilot's notes stay.
++
++To tell about a new version: put it on top of NOTES, with a number one higher.
++"""
++import ast
++import html
++import os
++
++from openpilot.common.swaglog import cloudlog
++
++NOTES = (
++  (1, ("The roof matches the color of your car", "New five-spoke wheels", "Update notes that are about PixelPilot")),
++)
++HERE = "openpilot/sunnypilot/selfdrive/ui/update_notes.py"
++MOST = 8  # lines. More than that nobody reads
++
++Notes = tuple[tuple[int, tuple[str, ...]], ...]
++
++
++def downloaded_update() -> str:
++  """Where the updater puts an update which is ready to be installed. See updated.py."""
++  return os.path.join(os.getenv("UPDATER_STAGING_ROOT", "/data/safe_staging"), "finalized")
++
++
++def read_notes(path: str) -> Notes:
++  with open(path, encoding="utf-8") as f:
++    tree = ast.parse(f.read())
++  for node in tree.body:
++    if isinstance(node, ast.Assign) and any(isinstance(target, ast.Name) and target.id == "NOTES" for target in node.targets):
++      return tuple((int(number), tuple(str(line) for line in lines)) for number, lines in ast.literal_eval(node.value))
++  raise ValueError("there are no notes in it")
++
++
++def _version(description: str) -> str:
++  return description.split(" / ", maxsplit=1)[0].strip()
++
++
++def _page(title: str, version: str, lines: list[str], nothing: str) -> str:
++  based = f"<p>Based on sunnypilot {html.escape(version)}</p>" if version else ""
++  shown = "".join(f"<li>{html.escape(line)}</li>" for line in lines[:MOST])
++  return f"<h1>{title}</h1>{based}" + (f"<ul>{shown}</ul>" if shown else f"<p>{nothing}</p>")
++
++
++def _about_update(stock: str, description: str, current: str) -> str:
++  theirs = read_notes(os.path.join(downloaded_update(), HERE))
++  mine = max(number for number, _ in NOTES)
++  version = _version(description)
++  page = _page("PixelPilot update", version, [line for number, lines in theirs if number > mine for line in lines],
++               "Nothing new in PixelPilot itself. This one brings small fixes, or the latest from sunnypilot.")
++  # sunnypilot's own notes, once they are about the version this brings
++  heading = stock.split("</h1>", maxsplit=1)[0]
++  return page + stock if version and version != _version(current) and version in heading else page
++
++
++class UpdateNotes:
++  """Asked for every frame, so it keeps what it said last."""
++  def __init__(self):
++    self._asked: tuple[str, str, str] | None = None
++    self._said = ""
++
++  def about_update(self, stock: str, description: str, current: str) -> str:
++    """What the update that is ready brings. The descriptions are the updater's, of the update and of what you have."""
++    asked = (stock, description, current)
++    if asked != self._asked:
++      try:
++        self._said = _about_update(*asked)
++      except FileNotFoundError:  # not PixelPilot
++        self._said = stock
++      except Exception:
++        cloudlog.exception("update notes: showing sunnypilot's after an error")
++        self._said = stock
++      self._asked = asked
++    return self._said
++
++  @staticmethod
++  def about_current(description: str) -> str:
++    """What came with the version you have."""
++    return _page("PixelPilot", _version(description), list(NOTES[0][1]), "")
++
++
++update_notes = UpdateNotes()
 diff --git a/openpilot/system/ui/sunnypilot/widgets/big_canvas.py b/openpilot/system/ui/sunnypilot/widgets/big_canvas.py
 new file mode 100644
 index 0000000..ec6e14d
