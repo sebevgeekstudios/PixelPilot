@@ -1,4 +1,4 @@
-# comma 3X screens for sunnypilot
+# How PixelPilot stays up to date
 
 This branch keeps `pixel-3x` up to date: sunnypilot's `staging` plus the changes in `x3/3x.patch`.
 

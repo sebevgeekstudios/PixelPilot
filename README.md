@@ -1,10 +1,10 @@
-# Pixel Drive
+# PixelPilot
 
 **A pixel-art look, drive stats and quieter driving notes for sunnypilot on the comma 3X.**
 
 ![The home screen on a spring afternoon](images/home_day.png)
 
-Pixel Drive is sunnypilot's `staging` branch with a different interface. It changes only what the screen shows. Steering, braking, driver monitoring and the safety code are sunnypilot's own, unchanged.
+PixelPilot is sunnypilot's `staging` branch with a different interface. It changes only what the screen shows. Steering, braking, driver monitoring and the safety code are sunnypilot's own, unchanged.
 
 > [!IMPORTANT]
 > This is an unofficial hobby project. It is not affiliated with or supported by sunnypilot, comma.ai or Hyundai. It is experimental, comes with no warranty, and you are responsible for driving at all times. Please don't take problems with it to the sunnypilot team.
@@ -98,8 +98,8 @@ Once a day, a job looks for a new sunnypilot `staging`. It adds these screens, r
 
 ## Your data
 
-- Daily totals, your bests and the numbers of your last drive are kept in one small file on the device. It has no locations, and Pixel Drive does not upload it.
-- The route is held in memory, only to draw it after the drive, and is not saved by Pixel Drive.
+- Daily totals, your bests and the numbers of your last drive are kept in one small file on the device. It has no locations, and PixelPilot does not upload it.
+- The route is held in memory, only to draw it after the drive, and is not saved by PixelPilot.
 - sunnypilot's own logging and uploads work as they always do, and can include your location. Its settings control that.
 
 ## Credits
