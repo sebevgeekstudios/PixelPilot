@@ -1,12 +1,12 @@
 diff --git a/openpilot/selfdrive/ui/layouts/main.py b/openpilot/selfdrive/ui/layouts/main.py
-index 504a264..454f9c3 100644
+index 504a264..7a50bbd 100644
 --- a/openpilot/selfdrive/ui/layouts/main.py
 +++ b/openpilot/selfdrive/ui/layouts/main.py
 @@ -14,6 +14,7 @@ from openpilot.selfdrive.ui.body.layouts.onroad import BodyLayout
  if gui_app.sunnypilot_ui():
    from openpilot.selfdrive.ui.sunnypilot.layouts.settings.settings import SettingsLayoutSP as SettingsLayout
    from openpilot.selfdrive.ui.sunnypilot.layouts.home import HomeLayoutSP as HomeLayout
-+  from openpilot.selfdrive.ui.sunnypilot.layouts.parked_screens import show_boot_intro, show_recap_after_drive
++  from openpilot.selfdrive.ui.sunnypilot.layouts.parked_screens import show_boot_intro, show_parked_screens
  
  
  class MainState(IntEnum):
@@ -21,7 +21,7 @@ index 504a264..454f9c3 100644
      self._handle_onroad_transition()
      self._render_main_content()
 +    if gui_app.sunnypilot_ui():
-+      show_recap_after_drive(on_home=self._current_mode == MainState.HOME)
++      show_parked_screens(on_home=self._current_mode == MainState.HOME)
  
    def _setup_callbacks(self):
      self._sidebar.set_callbacks(on_settings=self._on_settings_clicked,
@@ -312,10 +312,10 @@ index 0000000..8c3373f
 +      block(0, i * self.square + 14, width, 1, tint)
 diff --git a/openpilot/selfdrive/ui/sunnypilot/layouts/drive_recap.py b/openpilot/selfdrive/ui/sunnypilot/layouts/drive_recap.py
 new file mode 100644
-index 0000000..c685faf
+index 0000000..11c259a
 --- /dev/null
 +++ b/openpilot/selfdrive/ui/sunnypilot/layouts/drive_recap.py
-@@ -0,0 +1,387 @@
+@@ -0,0 +1,389 @@
 +"""
 +Copyright (c) 2021-, sunnypilot, and a number of other contributors.
 +
@@ -324,7 +324,8 @@ index 0000000..c685faf
 +
 +The recap after a drive on the comma 3X: the little car comes to a stop while it gets dark, then come the numbers, the line
 +of the drive, your week and how smooth it was, all in square blocks. It is laid out on a small canvas and drawn enlarged
-+(see big_canvas.py). A tap goes on to the next page, and starting the car closes it.
++(see big_canvas.py). A tap goes on to the next page, and starting the car closes it. Opened again from the home screen, it
++begins with the numbers.
 +"""
 +import math
 +from collections.abc import Callable
@@ -429,7 +430,7 @@ index 0000000..c685faf
 +
 +
 +class DriveRecap(Widget):
-+  def __init__(self, drive: Drive, car: str, saved: Saved | None = None):
++  def __init__(self, drive: Drive, car: str, saved: Saved | None = None, art: drive_art.DriveArt | None = None, again: bool = False):
 +    super().__init__()
 +    self._drive = drive
 +    self._car = car
@@ -437,10 +438,11 @@ index 0000000..c685faf
 +    self._is_metric = ui_state.is_metric
 +    self._scene = PixelScene(4 * 2 * CANVAS_HEIGHT, 4 * CANVAS_HEIGHT, season_now())
 +    self._painted = False  # once the car stands still, so does the picture
-+    self._start = rl.get_time()
++    self._skip = SUNSET_SECONDS if again else 0.0
++    self._start = rl.get_time() - self._skip
 +
 +    self._pages: list[Callable[[rl.Rectangle, float], None]] = [self._render_recap]
-+    self._art = drive_art.DriveArt(drive.places, self._is_metric)
++    self._art = art or drive_art.DriveArt(drive.places, self._is_metric)
 +    drive.places.clear()  # from here on there is only the picture
 +    self._art_page = -1
 +    if self._art.ready_to_show:
@@ -459,7 +461,7 @@ index 0000000..c685faf
 +
 +  def show_event(self):
 +    super().show_event()
-+    self._start = rl.get_time()
++    self._start = rl.get_time() - self._skip
 +    self._page, self._page_start = 0, self._start + SUNSET_SECONDS
 +    self._painted = False
 +    device.set_override_interactive_timeout(SCREEN_ON_SECONDS)  # the screen would go dark halfway
@@ -703,19 +705,110 @@ index 0000000..c685faf
 +        block(area.x + k * 7, bottom - 1 - row * 7, 5, 5, color(tint, 1.0 if row == stack - 1 or hard[k] else 0.28))
 +    marks = [k * last / columns for k in range(columns) if hard[k]]
 +    return smooth((count - marks[0] / last) / 0.08) if marks else count
+diff --git a/openpilot/selfdrive/ui/sunnypilot/layouts/five_weeks.py b/openpilot/selfdrive/ui/sunnypilot/layouts/five_weeks.py
+new file mode 100644
+index 0000000..9009fe5
+--- /dev/null
++++ b/openpilot/selfdrive/ui/sunnypilot/layouts/five_weeks.py
+@@ -0,0 +1,82 @@
++"""
++Copyright (c) 2021-, sunnypilot, and a number of other contributors.
++
++This file is part of sunnypilot and is licensed under the MIT License.
++See the LICENSE.md file in the root directory for more details.
++
++Your last five weeks on the comma 3X: a square for every day, brighter the further you drove. A tap on "This week" on the
++home screen opens it. The device keeps no more days than these.
++"""
++import datetime
++import math
++
++import raylib_nb as rl
++
++from openpilot.selfdrive.ui.sunnypilot.layouts.home_scene import WEEKDAYS, distance_text
++from openpilot.selfdrive.ui.sunnypilot.layouts.parked_card import ParkedCard
++from openpilot.sunnypilot.selfdrive.ui.drive_log import Day, DriveLog
++from openpilot.system.ui.lib.application import FontWeight
++from openpilot.system.ui.lib.multilang import tr, trn
++from openpilot.system.ui.sunnypilot.widgets.pixels import CORAL, GOLD, NIGHT, WHITE, block, color, mix
++
++LEFT, TOP = 110, 90
++CELL, STEP = 122, 134
++GRID_LEFT, GRID_TOP = 1010, 236
++DIM = (62, 44, 62)  # a day with hardly any distance
++
++
++def date_text(date: datetime.date) -> str:
++  return f"{date:%b} {date.day}"
++
++
++class FiveWeeks(ParkedCard):
++  def __init__(self, log: DriveLog, today: datetime.date, is_metric: bool):
++    super().__init__()
++    self._today, self._metric = today, is_metric
++    self._weeks = log.weeks(today)
++    self._days = [day for _, days in self._weeks for day in days if day is not None and day.drives > 0]
++    self._most = max((day.distance for day in self._days), default=0.0)
++
++  def _draw(self, rect: rl.Rectangle) -> None:
++    x, y = rect.x + LEFT, rect.y + TOP
++    self._text(tr("Last five weeks"), x, y, 84, FontWeight.SEMI_BOLD)
++    total, drives = sum(day.distance for day in self._days), sum(day.drives for day in self._days)
++    self._text(distance_text(total, self._metric), x, y + 180, 150, FontWeight.SEMI_BOLD, 1.0, GOLD)
++    moving = sum(day.moving for day in self._days)
++    steered = round(100 * sum(day.steered for day in self._days) / moving) if moving > 0 else 0
++    facts = [trn("{n} drive", "{n} drives", drives).format(n=drives),
++             trn("{n} day on the road", "{n} days on the road", len(self._days)).format(n=len(self._days)),
++             tr("{n}% steered for you").format(n=steered),
++             tr("Biggest day: {d}").format(d=distance_text(self._most, self._metric))]
++    for i, words in enumerate(facts):
++      self._text(words, x + 4, y + 390 + i * 76, 52, FontWeight.NORMAL, 0.85)
++    self._text(tr("Tap to close"), x + 4, rect.y + rect.height - 130, 40, FontWeight.NORMAL, 0.5)
++
++    left, top = rect.x + GRID_LEFT, rect.y + GRID_TOP
++    for i, letter in enumerate(tr(WEEKDAYS)):
++      self._text(letter, left + i * STEP + CELL / 2, top - 62, 42, FontWeight.MEDIUM, 0.6, align=0.5)
++    for row, (monday, days) in enumerate(self._weeks):
++      y = top + row * STEP
++      self._text(date_text(monday), left - 34, y + 38, 40, FontWeight.MEDIUM, 0.6, align=1.0)
++      for i, day in enumerate(days):
++        self._draw_day(left + i * STEP, y, monday + datetime.timedelta(days=i), day)
++      distance = sum(day.distance for day in days if day is not None)
++      if distance > 0:
++        self._text(distance_text(distance, self._metric), left + 7 * STEP + 18, y + 38, 40, FontWeight.SEMI_BOLD, 0.92)
++
++  def _draw_day(self, x: float, y: float, date: datetime.date, day: Day | None) -> None:
++    if day is None:
++      block(x, y, CELL, CELL, color(WHITE, 0.03))
++      return
++    if date == self._today:
++      block(x - 5, y - 5, CELL + 10, CELL + 10, color(WHITE))
++      block(x, y, CELL, CELL, color(NIGHT))
++    if day.drives == 0:
++      block(x, y, CELL, CELL, color(WHITE, 0.08))
++      self._text(str(date.day), x + 12, y + 8, 30, FontWeight.MEDIUM, 0.45)
++      return
++    share = math.sqrt(day.distance / self._most) if self._most > 0 else 0.0  # or one long trip leaves all others dark
++    block(x, y, CELL, CELL, color(mix(DIM, CORAL, share * 1.6) if share < 0.625 else mix(CORAL, GOLD, (share - 0.625) / 0.375)))
++    ink = NIGHT if share > 0.55 else WHITE
++    self._text(str(date.day), x + 12, y + 8, 30, FontWeight.MEDIUM, 0.75, ink)
++    self._text(distance_text(day.distance, self._metric).split()[0], x + CELL / 2, y + 54, 44, FontWeight.SEMI_BOLD, 1.0, ink, align=0.5)
 diff --git a/openpilot/selfdrive/ui/sunnypilot/layouts/home.py b/openpilot/selfdrive/ui/sunnypilot/layouts/home.py
-index 44fc669..3ecd941 100644
+index 44fc669..af6a037 100644
 --- a/openpilot/selfdrive/ui/sunnypilot/layouts/home.py
 +++ b/openpilot/selfdrive/ui/sunnypilot/layouts/home.py
-@@ -5,17 +5,53 @@ This file is part of sunnypilot and is licensed under the MIT License.
+@@ -5,17 +5,73 @@ This file is part of sunnypilot and is licensed under the MIT License.
  See the LICENSE.md file in the root directory for more details.
  """
  import raylib_nb as rl
 +from openpilot.common.swaglog import cloudlog
  from openpilot.selfdrive.ui.layouts.home import HomeLayout, HomeLayoutState, HEAD_BUTTON_FONT_SIZE, SPACING
+-from openpilot.system.ui.lib.application import gui_app, FontWeight, TextAlignment
 +from openpilot.selfdrive.ui.sunnypilot.layouts.home_scene import HomeScene
++from openpilot.selfdrive.ui.sunnypilot.layouts.parked_screens import show_five_weeks, show_last_recap
 +from openpilot.selfdrive.ui.ui_state import ui_state
- from openpilot.system.ui.lib.application import gui_app, FontWeight, TextAlignment
++from openpilot.sunnypilot.selfdrive.ui.pixel_options import Option
++from openpilot.system.ui.lib.application import gui_app, FontWeight, MousePos, TextAlignment
  from openpilot.system.ui.lib.text_measure import measure_text_cached
  from openpilot.system.ui.lib.multilang import tr, trn
 +from openpilot.system.ui.sunnypilot.widgets.wordmark import COLUMNS, ROWS, draw_wordmark
@@ -737,8 +830,25 @@ index 44fc669..3ecd941 100644
 +    except Exception:
 +      cloudlog.exception("home scene: could not be made")
 +
++  @property
++  def _shown(self) -> bool:
++    return self._scene is not None and ui_state.pixel_options.on(Option.HOME)
++
++  def _handle_mouse_release(self, mouse_pos: MousePos):
++    super()._handle_mouse_release(mouse_pos)
++    if self._scene is None or self.current_state != HomeLayoutState.HOME:
++      return
++    point = rl.Vector2(mouse_pos.x, mouse_pos.y)
++    for button, action in ((self._scene.alert_button, lambda: self._set_state(HomeLayoutState.ALERTS)),
++                           (self._scene.week_button, show_five_weeks), (self._scene.drive_button, show_last_recap)):
++      if button is not None and rl.check_collision_point_rec(point, button):
++        action()
++        return
++
 +  def _render(self, rect: rl.Rectangle):
 +    if self._scene is not None:
++      self._scene.forget_buttons()
++    if self._shown:
 +      try:
 +        self._scene.draw_background(rect)
 +      except Exception:  # the stock home screen is always there
@@ -747,12 +857,13 @@ index 44fc669..3ecd941 100644
 +    super()._render(rect)
 +
 +  def _render_home_content(self):
-+    if self._scene is None or self._notification_image is not None:
++    if not self._shown or self._notification_image is not None:
 +      super()._render_home_content()
 +      return
 +    paired = ui_state.prime_state.is_paired()
 +    try:
-+      self._scene.draw_content(self.content_rect, self.alert_count, room_on_the_right=0 if paired else self.right_column_rect.width + SPACING)
++      alerts = [alert.text for alert in self.offroad_alert.sorted_alerts if alert.visible]
++      self._scene.draw_content(self.content_rect, alerts, room_on_the_right=0 if paired else self.right_column_rect.width + SPACING)
 +    except Exception:
 +      cloudlog.exception("home scene: switched off after an error")
 +      self._scene = None
@@ -763,7 +874,7 @@ index 44fc669..3ecd941 100644
    def _render_header(self):
      font = gui_app.font(FontWeight.MEDIUM)
  
-@@ -51,18 +87,15 @@ class HomeLayoutSP(HomeLayout):
+@@ -51,18 +107,15 @@ class HomeLayoutSP(HomeLayout):
      version_right = self.header_rect.x + self.header_rect.width
      version_left = version_right - version_text_width
  
@@ -796,10 +907,10 @@ index 44fc669..3ecd941 100644
 +                  self.header_rect.y + (self.header_rect.height - ROWS * BRAND_BLOCK) / 2, BRAND_BLOCK)
 diff --git a/openpilot/selfdrive/ui/sunnypilot/layouts/home_scene.py b/openpilot/selfdrive/ui/sunnypilot/layouts/home_scene.py
 new file mode 100644
-index 0000000..1cf65f5
+index 0000000..c61cc3d
 --- /dev/null
 +++ b/openpilot/selfdrive/ui/sunnypilot/layouts/home_scene.py
-@@ -0,0 +1,208 @@
+@@ -0,0 +1,245 @@
 +"""
 +Copyright (c) 2021-, sunnypilot, and a number of other contributors.
 +
@@ -813,6 +924,7 @@ index 0000000..1cf65f5
 +clock is set, it says "Welcome back" under an evening sky.
 +"""
 +import datetime
++import re
 +
 +import numpy as np
 +import raylib_nb as rl
@@ -863,9 +975,17 @@ index 0000000..1cf65f5
 +  return round(float(np.interp(height, heights, hours)), 1)
 +
 +
-+def readiness(alert_count: int, car: str, always_offroad: bool) -> tuple[str, RGB]:
-+  if alert_count > 0:
-+    return trn("{n} thing needs a look", "{n} things need a look", alert_count).format(n=alert_count), AMBER
++def short_alert(text: str) -> str:
++  """What an alert is about: its first sentence. "Update failed. Ensure the..." is "Update failed"."""
++  plain = re.sub(r"<[^>]*>", "", text).strip()
++  return re.split(r"[.!?]\s|\s-\s|\n", plain)[0].strip().rstrip(".!")
++
++
++def readiness(alerts: list[str], car: str, always_offroad: bool) -> tuple[str, RGB]:
++  """alerts are the texts of the ones that are up, the most serious first."""
++  if alerts:
++    words, more = short_alert(alerts[0]), len(alerts) - 1
++    return tr("{alert}, and {n} more").format(alert=words, n=more) if more else words, AMBER
 +  if always_offroad:
 +    return tr("Always offroad is on"), AMBER
 +  if not car:
@@ -897,6 +1017,13 @@ index 0000000..1cf65f5
 +    self._refreshed = float("-inf")
 +    self._pixels: np.ndarray | None = None
 +    self._painted: tuple | None = None
++    self.forget_buttons()
++
++  def forget_buttons(self) -> None:
++    """Where a tap does something. Only what was drawn in this frame counts."""
++    self.alert_button: rl.Rectangle | None = None
++    self.week_button: rl.Rectangle | None = None
++    self.drive_button: rl.Rectangle | None = None
 +
 +  def _refresh(self) -> None:
 +    now = datetime.datetime.now(datetime.UTC) if system_time_valid() else None
@@ -956,18 +1083,26 @@ index 0000000..1cf65f5
 +    font = gui_app.font(weight)
 +    return next((size for size in sizes if measure_text_cached(font, words, size).x <= room), sizes[-1])
 +
-+  def draw_content(self, rect: rl.Rectangle, alert_count: int, room_on_the_right: float = 0) -> None:
++  def draw_content(self, rect: rl.Rectangle, alerts: list[str], room_on_the_right: float = 0) -> None:
 +    room = rect.width - room_on_the_right
 +    x, y = rect.x + 20, rect.y + 60
 +    self._text(self._greeting, x, y, self._fit(self._greeting, (150, 120, 96), FontWeight.SEMI_BOLD, room - 40), FontWeight.SEMI_BOLD)
 +    car = self._car or tr("No car detected yet")
 +    self._text(car, x + 4, y + 185, self._fit(car, (68, 56, 46), FontWeight.NORMAL, room - 40), FontWeight.NORMAL, 0.72)
-+    words, tint = readiness(alert_count, self._car, self._always_offroad)
-+    width = measure_text_cached(gui_app.font(FontWeight.MEDIUM), words, 48).x
-+    block(x, y + 300, width + 130, 96, color(CARD, 0.6))
++    words, tint = readiness(alerts, self._car, self._always_offroad)
++    most = min(room - 40, rect.width * 0.62) - 190  # clear of the little car
++    size = self._fit(words, (48, 42, 36), FontWeight.MEDIUM, most)
++    while len(words) > 4 and measure_text_cached(gui_app.font(FontWeight.MEDIUM), words, size).x > most:
++      words = words[:-4].rstrip() + "..."
++    width = measure_text_cached(gui_app.font(FontWeight.MEDIUM), words, size).x
++    pill = rl.Rectangle(x, y + 300, width + (170 if alerts else 130), 96)
++    block(pill.x, pill.y, pill.width, pill.height, color(CARD, 0.6))
++    if alerts:
++      self.alert_button = pill
++      self._arrow(pill.x + pill.width - 52, pill.y + 34)
 +    for i in range(4):  # a lamp of four blocks
 +      block(x + 34 + (i % 2) * 18, y + 332 + (i // 2) * 18, 14, 14, color(tint))
-+    self._text(words, x + 90, y + 320, 48, FontWeight.MEDIUM, 0.92)
++    self._text(words, x + 90, y + 348 - size * 0.58, size, FontWeight.MEDIUM, 0.92)
 +
 +    memory = ui_state.drive_memory
 +    if memory.last is None or room_on_the_right > 0:
@@ -975,15 +1110,28 @@ index 0000000..1cf65f5
 +    top, metric = rect.y + rect.height - CARD_HEIGHT, ui_state.is_metric
 +    wide = (rect.width - 2 * CARD_GAP) * 0.46
 +    narrow = (rect.width - 2 * CARD_GAP - wide) / 2
-+    self._draw_week(rl.Rectangle(rect.x, top, wide, CARD_HEIGHT), self._week, metric)
-+    self._draw_facts(rl.Rectangle(rect.x + wide + CARD_GAP, top, narrow, CARD_HEIGHT), tr("Last drive"),
++    week, drive = rl.Rectangle(rect.x, top, wide, CARD_HEIGHT), rl.Rectangle(rect.x + wide + CARD_GAP, top, narrow, CARD_HEIGHT)
++    self._draw_week(week, self._week, metric)
++    if self._week is not None:
++      self.week_button = week
++      self._arrow(week.x + week.width - 32, week.y + 20)
++    self._draw_facts(drive, tr("Last drive"),
 +                     [distance_text(memory.last.distance, metric), duration_text(memory.last.duration),
 +                      tr("Smoothness {n}").format(n=memory.last.smoothness)])
++    if memory.recent is not None:
++      self.drive_button = drive
++      self._arrow(drive.x + drive.width - 32, drive.y + 20)
 +    bests = memory.log.bests
 +    facts = [distance_text(bests.get(Best.DISTANCE, 0), metric), tr("{t} steered in one go").format(t=duration_text(bests.get(Best.STEERED, 0)))]
 +    if Best.SMOOTH in bests:
 +      facts.append(tr("Smoothness {n}").format(n=round(bests[Best.SMOOTH])))
 +    self._draw_facts(rl.Rectangle(rect.x + wide + narrow + 2 * CARD_GAP, top, narrow, CARD_HEIGHT), tr("Your bests"), facts, GOLD)
++
++  @staticmethod
++  def _arrow(x: float, y: float) -> None:
++    """There is more behind this one."""
++    for row, column in enumerate((0, 1, 2, 3, 2, 1, 0)):
++      block(x + column * 4, y + row * 4, 5, 4, color(WHITE, 0.7))
 +
 +  def _draw_facts(self, card: rl.Rectangle, title: str, facts: list[str], tint: RGB = WHITE, used: float = 0) -> None:
 +    block(card.x, card.y, card.width, card.height, color(CARD, 0.78))
@@ -1008,48 +1156,261 @@ index 0000000..1cf65f5
 +        lit = k < stack
 +        block(x, bottom - 15 - k * 19, 30, 15, color(mix(CORAL, GOLD, k * 19 / tall) if lit and today else WHITE, (1.0 if today else 0.55) if lit else 0.08))
 +      self._text(letter, x + 15, bottom + 16, 32, FontWeight.SEMI_BOLD if today else FontWeight.MEDIUM, 1.0 if today else 0.55, align=0.5)
-diff --git a/openpilot/selfdrive/ui/sunnypilot/layouts/parked_screens.py b/openpilot/selfdrive/ui/sunnypilot/layouts/parked_screens.py
+diff --git a/openpilot/selfdrive/ui/sunnypilot/layouts/parked_card.py b/openpilot/selfdrive/ui/sunnypilot/layouts/parked_card.py
 new file mode 100644
-index 0000000..b7cec65
+index 0000000..0445048
 --- /dev/null
-+++ b/openpilot/selfdrive/ui/sunnypilot/layouts/parked_screens.py
-@@ -0,0 +1,36 @@
++++ b/openpilot/selfdrive/ui/sunnypilot/layouts/parked_card.py
+@@ -0,0 +1,68 @@
 +"""
 +Copyright (c) 2021-, sunnypilot, and a number of other contributors.
 +
 +This file is part of sunnypilot and is licensed under the MIT License.
 +See the LICENSE.md file in the root directory for more details.
 +
-+Puts up the two screens the comma 3X shows by itself while parked: the sunrise after a boot, and the recap after a drive.
-+If either cannot be made, the interface goes on as if it was not there.
++A screen that lies over the home screen of the parked comma 3X, on the season outside at night. A tap closes it, and so do
++starting the car and the screen going dark.
 +"""
++import raylib_nb as rl
++
++from openpilot.common.swaglog import cloudlog
++from openpilot.selfdrive.ui.ui_state import device, ui_state
++from openpilot.system.ui.lib.application import gui_app, FontWeight, MousePos
++from openpilot.system.ui.lib.text_measure import measure_text_cached
++from openpilot.system.ui.sunnypilot.widgets.pixel_scene import NIGHT_HOUR, PixelScene, season_now
++from openpilot.system.ui.sunnypilot.widgets.pixels import NIGHT, WHITE, RGB, color
++from openpilot.system.ui.widgets import Widget
++
++
++class ParkedCard(Widget):
++  def __init__(self):
++    super().__init__()
++    self._scene: PixelScene | None = None
++
++  def hide_event(self):
++    super().hide_event()
++    if self._scene is not None:
++      self._scene.close()
++      self._scene = None
++
++  def _close(self) -> None:
++    if gui_app.get_active_widget() is self:
++      gui_app.pop_widget()
++
++  def _failed(self) -> None:
++    """After an error, before it closes."""
++
++  def _update_state(self):
++    super()._update_state()
++    if ui_state.ignition or not device.awake:
++      self._close()
++
++  def _handle_mouse_release(self, mouse_pos: MousePos):
++    super()._handle_mouse_release(mouse_pos)
++    self._close()
++
++  def _render(self, rect: rl.Rectangle):
++    try:
++      if self._scene is None:
++        self._scene = PixelScene(rect.width, rect.height, season_now())
++        self._scene.paint(NIGHT_HOUR, 2.0, 0.0, lamps=0.0)
++      self._scene.show(rect)
++      rl.draw_rectangle(int(rect.x), int(rect.y), int(rect.width), int(rect.height), color(NIGHT, 0.8))
++      self._draw(rect)
++    except Exception:  # an extra must never take the interface down with it
++      cloudlog.exception("parked card: closed after an error")
++      self._failed()
++      self._close()
++
++  def _draw(self, rect: rl.Rectangle) -> None:
++    raise NotImplementedError
++
++  @staticmethod
++  def _text(words: str, x: float, y: float, size: int, weight: FontWeight, alpha: float = 1.0, tint: RGB = WHITE, align: float = 0.0) -> None:
++    font = gui_app.font(weight)
++    width = measure_text_cached(font, words, size).x
++    rl.draw_text_ex(font, words, rl.Vector2(round(x - width * align), round(y)), size, 0, color(tint, alpha))
+diff --git a/openpilot/selfdrive/ui/sunnypilot/layouts/parked_screens.py b/openpilot/selfdrive/ui/sunnypilot/layouts/parked_screens.py
+new file mode 100644
+index 0000000..7c95f1c
+--- /dev/null
++++ b/openpilot/selfdrive/ui/sunnypilot/layouts/parked_screens.py
+@@ -0,0 +1,95 @@
++"""
++Copyright (c) 2021-, sunnypilot, and a number of other contributors.
++
++This file is part of sunnypilot and is licensed under the MIT License.
++See the LICENSE.md file in the root directory for more details.
++
++Puts up the screens that lie over the home screen of the parked comma 3X: the scene after a boot, the recap after a drive,
++what is new, and the ones you open yourself. If one cannot be made, the interface goes on as if it was not there.
++"""
++from dataclasses import replace
++
 +from openpilot.common.swaglog import cloudlog
 +from openpilot.selfdrive.ui.sunnypilot.layouts.boot_intro import BootIntro
++from openpilot.selfdrive.ui.sunnypilot.layouts.drive_art import DriveArt
 +from openpilot.selfdrive.ui.sunnypilot.layouts.drive_recap import DriveRecap
-+from openpilot.selfdrive.ui.ui_state import ui_state
++from openpilot.selfdrive.ui.sunnypilot.layouts.five_weeks import FiveWeeks
++from openpilot.selfdrive.ui.sunnypilot.layouts.whats_new import WhatsNew
++from openpilot.selfdrive.ui.ui_state import device, ui_state
++from openpilot.sunnypilot.selfdrive.ui import drive_memory
 +from openpilot.sunnypilot.selfdrive.ui.car_name import current_car
++from openpilot.sunnypilot.selfdrive.ui.drive_tracker import Drive
++from openpilot.sunnypilot.selfdrive.ui.pixel_options import Option
 +from openpilot.system.ui.lib.application import gui_app
++
++_route: tuple[Drive, DriveArt] | None = None  # the picture of the last drive, until the next one or a restart
 +
 +
 +def show_boot_intro() -> None:
 +  try:
-+    if BootIntro.wanted():
++    if ui_state.pixel_options.on(Option.BOOT) and BootIntro.wanted():
 +      gui_app.push_widget(BootIntro())
 +  except Exception:
 +    cloudlog.exception("could not show the boot intro")
 +
 +
-+def show_recap_after_drive(on_home: bool) -> None:
-+  """Call this from the main screen only: that does not run while a dialog is open over it."""
-+  if not on_home or ui_state.ignition or ui_state.is_body:
-+    return
-+  finished = ui_state.drive_memory.take_finished()
-+  if finished is None:
++def _draw_route() -> None:
++  """Right after a drive: makes the picture of the route, and forgets the places."""
++  global _route
++  recent = ui_state.drive_memory.recent
++  if recent is None or not recent[0].places:
 +    return
 +  try:
-+    gui_app.push_widget(DriveRecap(finished[0], current_car(ui_state), finished[1]))
++    _route = recent[0], DriveArt(recent[0].places, ui_state.is_metric)
++  except Exception:
++    cloudlog.exception("could not draw the route")
++  finally:
++    recent[0].places.clear()
++
++
++def _route_of(drive: Drive) -> DriveArt | None:
++  return _route[1] if _route is not None and _route[0] is drive else None
++
++
++def show_parked_screens(on_home: bool) -> None:
++  """Call this from the main screen only: that does not run while a dialog is open over it."""
++  _draw_route()
++  if not on_home or ui_state.ignition or ui_state.started or ui_state.is_body:
++    return
++  finished = ui_state.drive_memory.take_finished()
++  try:
++    if finished is not None and ui_state.pixel_options.on(Option.RECAP):
++      gui_app.push_widget(DriveRecap(finished[0], current_car(ui_state), finished[1], _route_of(finished[0])))
++    elif device.awake and WhatsNew.wanted():
++      show_whats_new()
 +  except Exception:
 +    cloudlog.exception("could not show the drive recap")
++
++
++def show_whats_new() -> None:
++  try:
++    gui_app.push_widget(WhatsNew())
++  except Exception:
++    cloudlog.exception("could not show what is new")
++
++
++def show_last_recap() -> None:
++  memory = ui_state.drive_memory
++  if memory.recent is None:
++    return
++  drive, saved = memory.recent
++  try:
++    week = memory.week(ui_state.params)  # as it is now
++    saved = replace(saved, week=week if week is not None and week.drives > 0 else None)
++    gui_app.push_widget(DriveRecap(drive, current_car(ui_state), saved, _route_of(drive), again=True))
++  except Exception:
++    cloudlog.exception("could not show the last recap")
++
++
++def show_five_weeks() -> None:
++  try:
++    today = drive_memory.today(ui_state.params)
++    if today is not None:
++      gui_app.push_widget(FiveWeeks(ui_state.drive_memory.log, today, ui_state.is_metric))
++  except Exception:
++    cloudlog.exception("could not show the last five weeks")
+diff --git a/openpilot/selfdrive/ui/sunnypilot/layouts/settings/pixelpilot.py b/openpilot/selfdrive/ui/sunnypilot/layouts/settings/pixelpilot.py
+new file mode 100644
+index 0000000..18d829a
+--- /dev/null
++++ b/openpilot/selfdrive/ui/sunnypilot/layouts/settings/pixelpilot.py
+@@ -0,0 +1,46 @@
++"""
++Copyright (c) 2021-, sunnypilot, and a number of other contributors.
++
++This file is part of sunnypilot and is licensed under the MIT License.
++See the LICENSE.md file in the root directory for more details.
++
++Switches for everything PixelPilot adds to the screen. They work at once.
++"""
++from functools import partial
++
++import raylib_nb as rl
++
++from openpilot.selfdrive.ui.sunnypilot.layouts.parked_screens import show_whats_new
++from openpilot.selfdrive.ui.ui_state import ui_state
++from openpilot.sunnypilot.selfdrive.ui.pixel_options import Option
++from openpilot.system.ui.lib.multilang import tr, tr_noop
++from openpilot.system.ui.sunnypilot.widgets.list_view import button_item_sp, toggle_item_sp
++from openpilot.system.ui.widgets import Widget
++from openpilot.system.ui.widgets.scroller_tici import Scroller
++
++SWITCHES = (
++  (Option.HOME, tr_noop("Pixel Home Screen"), tr_noop("The scenery, your week, your last drive and your bests. Off brings back sunnypilot's home screen.")),
++  (Option.BOOT, tr_noop("Boot Scene"), tr_noop("A few seconds of the season outside when the device starts.")),
++  (Option.RECAP, tr_noop("Recap After a Drive"), tr_noop("Comes up when you park. Without it, you can still tap Last drive on the pixel home screen.")),
++  (Option.GAP, tr_noop("Following Gap"), tr_noop("A line behind the car ahead while you drive, with the seconds when the gap gets short.")),
++  (Option.SLOWDOWN, tr_noop("Slowdown Notes"), tr_noop("Says when sunnypilot slows down for a curve or a speed limit.")),
++  (Option.TRAFFIC, tr_noop("Traffic Timer"), tr_noop("Says how long you have been in stop-and-go traffic.")),
++)
++
++
++class PixelPilotLayout(Widget):
++  def __init__(self):
++    super().__init__()
++    options = ui_state.pixel_options
++    self._switches = {option: toggle_item_sp(partial(tr, title), partial(tr, words), options.on(option), partial(options.set, option))
++                      for option, title, words in SWITCHES}
++    news = button_item_sp(lambda: tr("What's New"), lambda: tr("VIEW"), lambda: tr("What the last PixelPilot update changed."),
++                          callback=show_whats_new, enabled=ui_state.is_offroad)
++    self._scroller = Scroller([*self._switches.values(), news], line_separator=True, spacing=0)
++
++  def _render(self, rect: rl.Rectangle):
++    self._scroller.render(rect)
++
++  def show_event(self):
++    super().show_event()
++    self._scroller.show_event()
+diff --git a/openpilot/selfdrive/ui/sunnypilot/layouts/settings/settings.py b/openpilot/selfdrive/ui/sunnypilot/layouts/settings/settings.py
+index 2091d3d..ecc38a5 100644
+--- a/openpilot/selfdrive/ui/sunnypilot/layouts/settings/settings.py
++++ b/openpilot/selfdrive/ui/sunnypilot/layouts/settings/settings.py
+@@ -18,6 +18,7 @@ from openpilot.selfdrive.ui.sunnypilot.layouts.settings.display import DisplayLa
+ from openpilot.selfdrive.ui.sunnypilot.layouts.settings.models import ModelsLayout
+ from openpilot.selfdrive.ui.sunnypilot.layouts.settings.network import NetworkUISP
+ from openpilot.selfdrive.ui.sunnypilot.layouts.settings.osm import OSMLayout
++from openpilot.selfdrive.ui.sunnypilot.layouts.settings.pixelpilot import PixelPilotLayout
+ from openpilot.selfdrive.ui.sunnypilot.layouts.settings.software import SoftwareLayoutSP
+ from openpilot.selfdrive.ui.sunnypilot.layouts.settings.steering import SteeringLayout
+ from openpilot.selfdrive.ui.sunnypilot.layouts.settings.sunnylink import SunnylinkLayout
+@@ -50,6 +51,7 @@ PanelType = IntEnum(
+     "NAVIGATION",
+     "TRIPS",
+     "VEHICLE",
++    "PIXELPILOT",
+   ],
+   start=0,
+ )
+@@ -114,6 +116,7 @@ class SettingsLayoutSP(OP.SettingsLayout):
+       PanelType.NETWORK: PanelInfo(tr_noop("Network"), NetworkUISP(wifi_manager), icon="icons/network.png"),
+       PanelType.SUNNYLINK: PanelInfo(tr_noop("sunnylink"), SunnylinkLayout(), icon="icons/wifi_strength_full.png"),
+       PanelType.TOGGLES: PanelInfo(tr_noop("Toggles"), TogglesLayout(), icon="../../sunnypilot/selfdrive/assets/offroad/icon_toggle.png"),
++      PanelType.PIXELPILOT: PanelInfo(tr_noop("PixelPilot"), PixelPilotLayout(), icon="icons/road.png"),
+       PanelType.SOFTWARE: PanelInfo(tr_noop("Software"), SoftwareLayoutSP(), icon="../../sunnypilot/selfdrive/assets/offroad/icon_software.png"),
+       PanelType.MODELS: PanelInfo(tr_noop("Models"), ModelsLayout(), icon="../../sunnypilot/selfdrive/assets/offroad/icon_models.png"),
+       PanelType.STEERING: PanelInfo(tr_noop("Steering"), SteeringLayout(), icon="../../sunnypilot/selfdrive/assets/offroad/icon_lateral.png"),
 diff --git a/openpilot/selfdrive/ui/sunnypilot/layouts/sidebar.py b/openpilot/selfdrive/ui/sunnypilot/layouts/sidebar.py
 index d768334..dfe3575 100644
 --- a/openpilot/selfdrive/ui/sunnypilot/layouts/sidebar.py
@@ -1094,12 +1455,81 @@ index d768334..dfe3575 100644
    def _draw_metrics_w_sunnylink(self, rect: rl.Rectangle, _temp, _panda, _connect):
      metrics = [_temp, _panda, _connect, self._sunnylink_status]
      start_y = int(rect.y) + METRIC_START_Y
+diff --git a/openpilot/selfdrive/ui/sunnypilot/layouts/whats_new.py b/openpilot/selfdrive/ui/sunnypilot/layouts/whats_new.py
+new file mode 100644
+index 0000000..7aad255
+--- /dev/null
++++ b/openpilot/selfdrive/ui/sunnypilot/layouts/whats_new.py
+@@ -0,0 +1,63 @@
++"""
++Copyright (c) 2021-, sunnypilot, and a number of other contributors.
++
++This file is part of sunnypilot and is licensed under the MIT License.
++See the LICENSE.md file in the root directory for more details.
++
++What changed in PixelPilot, once after each update that has something to tell. Settings, PixelPilot shows it again.
++
++To tell about a new version: write NEWS anew, and make NUMBER one higher.
++"""
++import raylib_nb as rl
++
++from openpilot.selfdrive.ui.sunnypilot.layouts.parked_card import ParkedCard
++from openpilot.selfdrive.ui.ui_state import ui_state
++from openpilot.system.ui.lib.application import FontWeight, MousePos
++from openpilot.system.ui.lib.multilang import tr, tr_noop
++from openpilot.system.ui.sunnypilot.widgets.pixels import CORAL, GOLD, NIGHT, block, color, mix
++from openpilot.system.ui.sunnypilot.widgets.wordmark import COLUMNS, draw_wordmark
++
++NUMBER = 1
++NEWS = (
++  (tr_noop("See your last recap again"), tr_noop("Tap Last drive on the home screen.")),
++  (tr_noop("Look back five weeks"), tr_noop("Tap This week on the home screen.")),
++  (tr_noop("Alerts say what is wrong"), tr_noop("Tap one to read more.")),
++  (tr_noop("Switch off what you don't need"), tr_noop("Go to Settings, then PixelPilot.")),
++)
++READ_AFTER = 8.0  # seconds on the screen. Then it does not come back, also when you did not touch it
++LOGO = 9
++BUTTON_WIDTH, BUTTON_HEIGHT = 420, 124
++
++
++class WhatsNew(ParkedCard):
++  def __init__(self):
++    super().__init__()
++    self._start: float | None = None
++
++  @staticmethod
++  def wanted() -> bool:
++    return ui_state.pixel_options.news_seen < NUMBER
++
++  def _failed(self) -> None:
++    ui_state.pixel_options.see_news(NUMBER)
++
++  def _handle_mouse_release(self, mouse_pos: MousePos):
++    ui_state.pixel_options.see_news(NUMBER)
++    super()._handle_mouse_release(mouse_pos)
++
++  def _draw(self, rect: rl.Rectangle) -> None:
++    now = rl.get_time()
++    self._start = now if self._start is None else self._start
++    if now - self._start > READ_AFTER:
++      ui_state.pixel_options.see_news(NUMBER)
++    middle, left = rect.x + rect.width / 2, rect.x + 560
++    draw_wordmark(middle - COLUMNS * LOGO / 2, rect.y + 80, LOGO)
++    self._text(tr("What's new"), middle, rect.y + 172, 92, FontWeight.SEMI_BOLD, align=0.5)
++    for i, (title, words) in enumerate(NEWS):
++      y = rect.y + 334 + i * 132
++      block(left, y + 14, 34, 34, color(mix(CORAL, GOLD, i / max(len(NEWS) - 1, 1))))
++      self._text(tr(title), left + 76, y, 58, FontWeight.SEMI_BOLD)
++      self._text(tr(words), left + 76, y + 64, 44, FontWeight.NORMAL, 0.7)
++    top = rect.y + rect.height - BUTTON_HEIGHT - 60
++    block(middle - BUTTON_WIDTH / 2, top, BUTTON_WIDTH, BUTTON_HEIGHT, color(GOLD))
++    self._text(tr("Got it"), middle, top + 32, 56, FontWeight.SEMI_BOLD, tint=NIGHT, align=0.5)
 diff --git a/openpilot/selfdrive/ui/sunnypilot/onroad/gap_line.py b/openpilot/selfdrive/ui/sunnypilot/onroad/gap_line.py
 new file mode 100644
-index 0000000..573bf2e
+index 0000000..4a465f7
 --- /dev/null
 +++ b/openpilot/selfdrive/ui/sunnypilot/onroad/gap_line.py
-@@ -0,0 +1,110 @@
+@@ -0,0 +1,111 @@
 +"""
 +Copyright (c) 2021-, sunnypilot, and a number of other contributors.
 +
@@ -1120,6 +1550,7 @@ index 0000000..573bf2e
 +from openpilot.selfdrive.ui.sunnypilot.onroad.chevron_metrics import ChevronOptions
 +from openpilot.selfdrive.ui.ui_state import ui_state
 +from openpilot.sunnypilot.selfdrive.ui.gap_meter import CLOSE, VERY_CLOSE, GapMeter
++from openpilot.sunnypilot.selfdrive.ui.pixel_options import Option
 +from openpilot.system.ui.lib.application import gui_app, FontWeight
 +from openpilot.system.ui.lib.polygon import draw_polygon
 +from openpilot.system.ui.lib.text_measure import measure_text_cached
@@ -1146,7 +1577,7 @@ index 0000000..573bf2e
 +
 +  def draw(self, model_renderer, rect: rl.Rectangle) -> None:
 +    """Call it every frame, after the path is drawn."""
-+    if self.failed:
++    if self.failed or not ui_state.pixel_options.on(Option.GAP):
 +      return
 +    try:
 +      self._draw(model_renderer, rect)
@@ -1260,10 +1691,10 @@ index aa97f50..7818dcf 100644
    @property
 diff --git a/openpilot/selfdrive/ui/sunnypilot/onroad/note_pill.py b/openpilot/selfdrive/ui/sunnypilot/onroad/note_pill.py
 new file mode 100644
-index 0000000..f997811
+index 0000000..e2cb81e
 --- /dev/null
 +++ b/openpilot/selfdrive/ui/sunnypilot/onroad/note_pill.py
-@@ -0,0 +1,82 @@
+@@ -0,0 +1,86 @@
 +"""
 +Copyright (c) 2021-, sunnypilot, and a number of other contributors.
 +
@@ -1279,6 +1710,7 @@ index 0000000..f997811
 +from openpilot.common.constants import CV
 +from openpilot.common.swaglog import cloudlog
 +from openpilot.selfdrive.ui.ui_state import ui_state
++from openpilot.sunnypilot.selfdrive.ui.pixel_options import Option
 +from openpilot.sunnypilot.selfdrive.ui.speed_notes import Why
 +from openpilot.system.ui.lib.application import gui_app, FontWeight
 +from openpilot.system.ui.lib.text_measure import measure_text_cached
@@ -1296,14 +1728,16 @@ index 0000000..f997811
 +  return f"{max(1, int(seconds // 60))} min"
 +
 +
-+def current_note(notes, is_metric: bool) -> tuple[str, tuple[int, int, int]] | None:
++def current_note(notes, is_metric: bool, slowdowns: bool = True, timer: bool = True) -> tuple[str, tuple[int, int, int]] | None:
 +  """The words and the color of the dot. A reason for slowing down goes before traffic."""
-+  why, traffic = notes.slowdown.why, notes.traffic
++  why, traffic = notes.slowdown.why if slowdowns else None, notes.traffic
 +  if why == Why.CURVE:
 +    return "Slowing for curve", AMBER
 +  if why == Why.LIMIT:
 +    limit = round(notes.limit * (CV.MS_TO_KPH if is_metric else CV.MS_TO_MPH))
 +    return (f"Slowing for {limit} limit" if limit > 0 else "Slowing for speed limit"), AMBER
++  if not timer:
++    return None
 +  if traffic.seconds is not None:
 +    return f"Traffic {minutes(traffic.seconds)}", WHITE
 +  if traffic.cleared is not None:
@@ -1331,7 +1765,8 @@ index 0000000..f997811
 +    if ui_state.sm["selfdriveState"].alertSize != AlertSize.none:
 +      self._alpha = 0.0  # at once
 +      return
-+    note = current_note(ui_state.driving_notes, ui_state.is_metric)
++    options = ui_state.pixel_options
++    note = current_note(ui_state.driving_notes, ui_state.is_metric, options.on(Option.SLOWDOWN), options.on(Option.TRAFFIC))
 +    step = 1 / (FADE_SECONDS * gui_app.target_fps)
 +    self._alpha = min(self._alpha + step, 1.0) if note is not None else max(self._alpha - step, 0.0)
 +    self._note = note or self._note
@@ -1421,10 +1856,10 @@ index 0000000..c4ae707
 +  unittest.main()
 diff --git a/openpilot/selfdrive/ui/sunnypilot/tests/test_drive_log.py b/openpilot/selfdrive/ui/sunnypilot/tests/test_drive_log.py
 new file mode 100644
-index 0000000..15c7b6f
+index 0000000..c28e25a
 --- /dev/null
 +++ b/openpilot/selfdrive/ui/sunnypilot/tests/test_drive_log.py
-@@ -0,0 +1,93 @@
+@@ -0,0 +1,105 @@
 +"""
 +Copyright (c) 2021-, sunnypilot, and a number of other contributors.
 +
@@ -1435,7 +1870,7 @@ index 0000000..15c7b6f
 +import json
 +
 +from openpilot.common.test import OpenpilotTestCase
-+from openpilot.sunnypilot.selfdrive.ui.drive_log import KEEP_DAYS, RECORDS_AFTER, Best, DriveLog
++from openpilot.sunnypilot.selfdrive.ui.drive_log import KEEP_DAYS, RECORDS_AFTER, Best, Day, DriveLog
 +from openpilot.sunnypilot.selfdrive.ui.drive_tracker import Drive
 +
 +THURSDAY = datetime.date(2026, 12, 24)
@@ -1518,12 +1953,24 @@ index 0000000..15c7b6f
 +        log = DriveLog.load(data)
 +        assert not log.days and not log.bests and log.drives == 0
 +        assert log.add(drive(), THURSDAY).week is not None
++
++  def test_five_weeks(self):
++    log = DriveLog()
++    monday = THURSDAY - 3 * DAY
++    for day in (monday - 29 * DAY, monday - 28 * DAY, THURSDAY):  # a day too early, the first one, and today
++      log.days[day] = Day(1000.0, 60.0, 30.0, 1)
++    for today in (THURSDAY, THURSDAY + 3 * DAY):
++      weeks = log.weeks(today)
++      self.assertEqual([start for start, _ in weeks], [monday - 7 * back * DAY for back in (4, 3, 2, 1, 0)])
++      self.assertEqual(sum(day.drives for _, days in weeks for day in days if day), 2)
++    self.assertEqual([day is None for day in log.weeks(THURSDAY)[-1][1]], [False] * 4 + [True] * 3)
++    assert (THURSDAY + 3 * DAY - (monday - 28 * DAY)).days < KEEP_DAYS  # none of them has been thrown away yet
 diff --git a/openpilot/selfdrive/ui/sunnypilot/tests/test_drive_memory.py b/openpilot/selfdrive/ui/sunnypilot/tests/test_drive_memory.py
 new file mode 100644
-index 0000000..0da6024
+index 0000000..b8927c8
 --- /dev/null
 +++ b/openpilot/selfdrive/ui/sunnypilot/tests/test_drive_memory.py
-@@ -0,0 +1,104 @@
+@@ -0,0 +1,135 @@
 +"""
 +Copyright (c) 2021-, sunnypilot, and a number of other contributors.
 +
@@ -1531,6 +1978,7 @@ index 0000000..0da6024
 +See the LICENSE.md file in the root directory for more details.
 +"""
 +import datetime
++import json
 +import os
 +import tempfile
 +from types import SimpleNamespace
@@ -1540,6 +1988,7 @@ index 0000000..0da6024
 +from openpilot.common.test import OpenpilotTestCase
 +from openpilot.sunnypilot.selfdrive.ui import drive_memory
 +from openpilot.sunnypilot.selfdrive.ui.drive_memory import DriveMemory
++from openpilot.sunnypilot.selfdrive.ui.drive_tracker import Drive
 +
 +SERVICES = ("carState", "selfdriveState", "longitudinalPlanSP", "radarState", "selfdriveStateSP", "gpsLocation", "gpsLocationExternal")
 +TODAY = datetime.date(2026, 12, 24)
@@ -1628,6 +2077,35 @@ index 0000000..0da6024
 +    memory.update(self.state, 0.0)
 +    assert memory.failed
 +    memory.update(self.state, 1.0)
++
++  def test_the_recap_can_be_opened_again(self):
++    memory = DriveMemory(self.path)
++    drive, saved = memory.take_finished(self.drive(memory, 600))
++    assert memory.recent == (drive, saved)
++    again, saved_again = DriveMemory(self.path).recent
++    self.assertAlmostEqual(again.distance, drive.distance, places=1)
++    self.assertEqual((again.smoothness, again.alerts, len(again.line)), (drive.smoothness, drive.alerts, len(drive.line)))
++    self.assertEqual((saved_again.record, saved_again.smooth_before), (saved.record, saved.smooth_before))
++
++  def test_the_recap_is_kept_without_places(self):
++    memory = DriveMemory(self.path)
++    self.state.sm["carState"].vEgo = 20.0
++    memory._finish(Drive(distance=5000.0, moving=300.0, duration=300.0, places=[(41.2345, -87.6543)] * 50), 0.0, TODAY)
++    with open(self.path) as f:
++      text = f.read()
++    assert "41.2" not in text and "87.6" not in text and "places" not in text
++    assert DriveMemory(self.path).recent[0].places == []
++
++  def test_a_bad_recap_leaves_the_rest(self):
++    memory = DriveMemory(self.path)
++    self.drive(memory, 600)
++    with open(self.path) as f:
++      data = json.load(f)
++    for bad in ({}, {**data["recap"], "distance": -1}, {**data["recap"], "line": [[1]]}, {**data["recap"], "record": ["x", 1]}, 5):
++      with open(self.path, "w") as f:
++        json.dump({**data, "recap": bad}, f)
++      again = DriveMemory(self.path)
++      assert again.recent is None and again.last == memory.last and again.log.dump() == memory.log.dump(), bad
 diff --git a/openpilot/selfdrive/ui/sunnypilot/tests/test_drive_tracker.py b/openpilot/selfdrive/ui/sunnypilot/tests/test_drive_tracker.py
 new file mode 100644
 index 0000000..b5206c5
@@ -2023,6 +2501,92 @@ index 0000000..1acafa2
 +    self.drive(3, 1.5)
 +    self.meter.clear()
 +    assert self.meter.line == 0 and self.meter.number == 0 and self.meter.gap is None
+diff --git a/openpilot/selfdrive/ui/sunnypilot/tests/test_home_scene.py b/openpilot/selfdrive/ui/sunnypilot/tests/test_home_scene.py
+new file mode 100644
+index 0000000..bf26254
+--- /dev/null
++++ b/openpilot/selfdrive/ui/sunnypilot/tests/test_home_scene.py
+@@ -0,0 +1,26 @@
++"""
++Copyright (c) 2021-, sunnypilot, and a number of other contributors.
++
++This file is part of sunnypilot and is licensed under the MIT License.
++See the LICENSE.md file in the root directory for more details.
++"""
++from openpilot.common.test import OpenpilotTestCase
++from openpilot.selfdrive.selfdrived.alertmanager import OFFROAD_ALERTS
++from openpilot.selfdrive.ui.sunnypilot.layouts.home_scene import AMBER, GREEN, readiness, short_alert
++
++
++class TestHomeScene(OpenpilotTestCase):
++  def test_short_alert(self):
++    self.assertEqual(short_alert("Update failed. Ensure the software is correctly installed."), "Update failed")
++    self.assertEqual(short_alert("<b>Unsupported branch detected</b> - The current version"), "Unsupported branch detected")
++    self.assertEqual(short_alert("Speed is 1.5 Gbps. Check it."), "Speed is 1.5 Gbps")
++
++  def test_all_alerts_get_short(self):
++    for key, alert in OFFROAD_ALERTS.items():
++      words = short_alert(alert["text"].replace("%1", "sample"))
++      assert 0 < len(words) <= 60, (key, words)
++
++  def test_readiness(self):
++    self.assertEqual(readiness(["Device overheated. Wait."], "Ioniq 5", False), ("Device overheated", AMBER))
++    self.assertEqual(readiness(["Update failed. A.", "B.", "C."], "Ioniq 5", False), ("Update failed, and 2 more", AMBER))
++    self.assertEqual(readiness([], "Ioniq 5", False), ("Ready to drive", GREEN))
+diff --git a/openpilot/selfdrive/ui/sunnypilot/tests/test_pixel_options.py b/openpilot/selfdrive/ui/sunnypilot/tests/test_pixel_options.py
+new file mode 100644
+index 0000000..0a7312a
+--- /dev/null
++++ b/openpilot/selfdrive/ui/sunnypilot/tests/test_pixel_options.py
+@@ -0,0 +1,48 @@
++"""
++Copyright (c) 2021-, sunnypilot, and a number of other contributors.
++
++This file is part of sunnypilot and is licensed under the MIT License.
++See the LICENSE.md file in the root directory for more details.
++"""
++import os
++import tempfile
++
++from openpilot.common.test import OpenpilotTestCase
++from openpilot.sunnypilot.selfdrive.ui.pixel_options import Option, PixelOptions
++
++
++class TestPixelOptions(OpenpilotTestCase):
++  def setUp(self):
++    super().setUp()
++    folder = tempfile.TemporaryDirectory()
++    self.addCleanup(folder.cleanup)
++    self.path = os.path.join(folder.name, "options.json")
++
++  def test_everything_is_on_at_first(self):
++    options = PixelOptions(self.path)
++    assert all(options.on(option) for option in Option)
++    self.assertEqual(options.news_seen, 0)
++
++  def test_a_switch_is_remembered(self):
++    PixelOptions(self.path).set(Option.GAP, False)
++    options = PixelOptions(self.path)
++    self.assertEqual([option for option in Option if not options.on(option)], [Option.GAP])
++    options.set(Option.GAP, True)
++    assert PixelOptions(self.path).on(Option.GAP)
++
++  def test_news_only_goes_up(self):
++    options = PixelOptions(self.path)
++    options.see_news(3)
++    options.see_news(2)
++    self.assertEqual(PixelOptions(self.path).news_seen, 3)
++
++  def test_a_bad_file(self):
++    for text in ("", "[]", '{"off": 3}', '{"news_seen": null}', '{"off": ["gone"]}'):
++      with open(self.path, "w") as f:
++        f.write(text)
++      assert all(PixelOptions(self.path).on(option) for option in Option), text
++
++  def test_nowhere_to_save(self):
++    options = PixelOptions(os.path.join(self.path, "missing", "options.json"))
++    options.set(Option.BOOT, False)
++    assert not options.on(Option.BOOT)
 diff --git a/openpilot/selfdrive/ui/sunnypilot/tests/test_pixel_scene.py b/openpilot/selfdrive/ui/sunnypilot/tests/test_pixel_scene.py
 new file mode 100644
 index 0000000..72ff76d
@@ -2473,29 +3037,31 @@ index 0000000..e0946cc
 +if __name__ == "__main__":
 +  unittest.main()
 diff --git a/openpilot/selfdrive/ui/sunnypilot/ui_state.py b/openpilot/selfdrive/ui/sunnypilot/ui_state.py
-index 2fe4147..061d182 100644
+index 2fe4147..e8dcc43 100644
 --- a/openpilot/selfdrive/ui/sunnypilot/ui_state.py
 +++ b/openpilot/selfdrive/ui/sunnypilot/ui_state.py
-@@ -13,6 +13,8 @@ from opendbc.sunnypilot.car.interfaces import has_bsm
+@@ -13,6 +13,9 @@ from opendbc.sunnypilot.car.interfaces import has_bsm
  from openpilot.common.params import Params
  from openpilot.selfdrive.ui.sunnypilot.layouts.settings.display import OnroadBrightness
  from openpilot.sunnypilot.models.helpers import ACTIVE_BUNDLE_KEYS, get_active_source
 +from openpilot.sunnypilot.selfdrive.ui.drive_memory import DriveMemory
 +from openpilot.sunnypilot.selfdrive.ui.driving_notes import DrivingNotes
++from openpilot.sunnypilot.selfdrive.ui.pixel_options import PixelOptions
  from openpilot.sunnypilot.sunnylink.sunnylink_state import SunnylinkState
  from openpilot.system.ui.lib.application import gui_app
  from openpilot.system.ui.sunnypilot.widgets.screen_saver import ScreenSaverSP
-@@ -52,6 +54,9 @@ class UIStateSP:
+@@ -52,6 +55,10 @@ class UIStateSP:
      self.screensaver = ScreenSaverSP(params=self.params)
      self.screensaver_enabled: bool = False
  
++    self.pixel_options = PixelOptions()
 +    self.driving_notes = DrivingNotes()
 +    self.drive_memory = DriveMemory()
 +
      self.active_bundle = None
      self.model_runner_tinygrad: bool = False
      self.active_runner_tinygrad: bool = False
-@@ -80,6 +85,8 @@ class UIStateSP:
+@@ -80,6 +87,8 @@ class UIStateSP:
        self.sunnylink_state.start()
      else:
        self.sunnylink_state.stop()
@@ -2568,10 +3134,10 @@ index 0000000..d9a16ea
 +  return name.split(" (")[0]  # one platform covers several trims, so do not guess which of them this is
 diff --git a/openpilot/sunnypilot/selfdrive/ui/drive_log.py b/openpilot/sunnypilot/selfdrive/ui/drive_log.py
 new file mode 100644
-index 0000000..8f5d15d
+index 0000000..5bfe321
 --- /dev/null
 +++ b/openpilot/sunnypilot/selfdrive/ui/drive_log.py
-@@ -0,0 +1,145 @@
+@@ -0,0 +1,154 @@
 +"""
 +Copyright (c) 2021-, sunnypilot, and a number of other contributors.
 +
@@ -2711,6 +3277,15 @@ index 0000000..8f5d15d
 +    day.steered += drive.steered
 +    day.drives += 1
 +
++  def weeks(self, today: datetime.date) -> list[tuple[datetime.date, list[Day | None]]]:
++    """The last five weeks, the oldest first: their Monday, and their days from there. None is a day still to come."""
++    monday = today - datetime.timedelta(days=today.weekday())
++    weeks = []
++    for back in reversed(range(KEEP_DAYS // 7)):
++      dates = [monday + datetime.timedelta(days=i - 7 * back) for i in range(7)]
++      weeks.append((dates[0], [self.days.get(date, Day()) if date <= today else None for date in dates]))
++    return weeks
++
 +  def week(self, today: datetime.date) -> Week:
 +    monday = today - datetime.timedelta(days=today.weekday())
 +    days = [self.days.get(monday + datetime.timedelta(days=i), Day()) for i in range(7)]
@@ -2719,10 +3294,10 @@ index 0000000..8f5d15d
 +                sum(day.steered for day in days) / moving if moving > 0 else 0.0)
 diff --git a/openpilot/sunnypilot/selfdrive/ui/drive_memory.py b/openpilot/sunnypilot/selfdrive/ui/drive_memory.py
 new file mode 100644
-index 0000000..31afce8
+index 0000000..b68c19a
 --- /dev/null
 +++ b/openpilot/sunnypilot/selfdrive/ui/drive_memory.py
-@@ -0,0 +1,148 @@
+@@ -0,0 +1,179 @@
 +"""
 +Copyright (c) 2021-, sunnypilot, and a number of other contributors.
 +
@@ -2732,10 +3307,12 @@ index 0000000..31afce8
 +Measures each drive on the comma 3X and remembers the totals: see drive_tracker.py and drive_log.py for what those are.
 +
 +It is kept in a small file on the device and not in a param, because new params need everything to be compiled again. The
-+file has daily totals, your bests and the numbers of the last drive. No places and no times. Nothing uploads it.
++file has daily totals, your bests, and the numbers and speed line of the last drive. No places and no times of day. Nothing
++uploads it.
 +"""
 +import datetime
 +import json
++import math
 +import os
 +import time
 +from dataclasses import dataclass
@@ -2746,7 +3323,7 @@ index 0000000..31afce8
 +from openpilot.common.swaglog import cloudlog
 +from openpilot.common.time_helpers import system_time_valid
 +from openpilot.selfdrive.navigation.helpers import latest_gps_source
-+from openpilot.sunnypilot.selfdrive.ui.drive_log import DriveLog, Saved, Week
++from openpilot.sunnypilot.selfdrive.ui.drive_log import Best, DriveLog, Record, Saved, Week
 +from openpilot.sunnypilot.selfdrive.ui.drive_tracker import Drive, DriveTracker
 +from openpilot.sunnypilot.selfdrive.ui.sky import last_position, local_time
 +
@@ -2787,12 +3364,38 @@ index 0000000..31afce8
 +  smoothness: int
 +
 +
++NUMBERS = ("duration", "distance", "top_speed", "moving", "steered", "longest_steered", "roughness", "traffic")
++COUNTS = ("alerts", "hard_brakes")
++
++
++def dump_recap(drive: Drive, saved: Saved) -> dict:
++  """Without the places: those are never written down. The week is worked out again when it is needed."""
++  record = saved.record
++  return {
++    **{name: round(getattr(drive, name), 2) for name in NUMBERS}, **{name: getattr(drive, name) for name in COUNTS},
++    "line": [[round(speed, 1), round(brake, 1)] for speed, brake in drive.line],
++    "record": [str(record.best), round(record.value)] if record else None, "smooth_before": saved.smooth_before,
++  }
++
++
++def load_recap(data: dict) -> tuple[Drive, Saved]:
++  """Raises an error for anything that is not what dump_recap made."""
++  numbers = {name: float(data[name]) for name in NUMBERS}
++  line = [(float(speed), float(brake)) for speed, brake in data["line"]]
++  if not all(math.isfinite(n) and n >= 0 for n in (*numbers.values(), *(n for point in line for n in point))):
++    raise ValueError("not a drive")
++  record, before = data["record"], data["smooth_before"]
++  drive = Drive(**numbers, **{name: int(data[name]) for name in COUNTS}, line=line)
++  return drive, Saved(Record(Best(record[0]), float(record[1])) if record else None, None, int(before) if before is not None else None)
++
++
 +class DriveMemory:
 +  def __init__(self, path: str | None = None):
 +    self.failed = False
 +    self.tracker = DriveTracker()
 +    self.log = DriveLog()
 +    self.last: LastDrive | None = None
++    self.recent: tuple[Drive, Saved] | None = None  # all of the last drive, to open its recap again
 +    self._path = path or file_path()
 +    self._place_time = float("-inf")
 +    self._finished: tuple[float, Drive, Saved] | None = None
@@ -2806,6 +3409,8 @@ index 0000000..31afce8
 +      last = data.get("last")
 +      if last:
 +        self.last = LastDrive(float(last[0]), float(last[1]), int(last[2]))
++      if self.last is not None and data.get("recap"):
++        self.recent = load_recap(data["recap"])
 +    except FileNotFoundError:
 +      pass
 +    except Exception:  # cut short, or not ours: begin again
@@ -2813,7 +3418,8 @@ index 0000000..31afce8
 +
 +  def _save(self) -> None:
 +    last = self.last
-+    data = {"log": self.log.dump(), "last": [round(last.distance), round(last.duration), last.smoothness] if last else None}
++    data = {"log": self.log.dump(), "last": [round(last.distance), round(last.duration), last.smoothness] if last else None,
++            "recap": dump_recap(*self.recent) if self.recent else None}
 +    temporary = self._path + ".tmp"
 +    with open(temporary, "w") as f:
 +      json.dump(data, f)
@@ -2859,7 +3465,7 @@ index 0000000..31afce8
 +  def _finish(self, drive: Drive, now: float, day: datetime.date | None) -> None:
 +    saved = self.log.add(drive, day)
 +    self.last = LastDrive(drive.distance, drive.duration, drive.smoothness)
-+    self._finished = now, drive, saved
++    self.recent, self._finished = (drive, saved), (now, drive, saved)
 +    try:
 +      self._save()
 +    except OSError:  # a full disk. The recap still comes up
@@ -3207,6 +3813,84 @@ index 0000000..00114b5
 +      self.gap += part * (gap - self.gap)
 +    if abs(self.gap - self.shown) > 0.08:
 +      self.shown = round(self.gap, 1)
+diff --git a/openpilot/sunnypilot/selfdrive/ui/pixel_options.py b/openpilot/sunnypilot/selfdrive/ui/pixel_options.py
+new file mode 100644
+index 0000000..0c841ea
+--- /dev/null
++++ b/openpilot/sunnypilot/selfdrive/ui/pixel_options.py
+@@ -0,0 +1,72 @@
++"""
++Copyright (c) 2021-, sunnypilot, and a number of other contributors.
++
++This file is part of sunnypilot and is licensed under the MIT License.
++See the LICENSE.md file in the root directory for more details.
++
++Which parts of PixelPilot are switched on, and the last news you have seen. Everything is on until you switch it off.
++
++It is kept in a small file on the device and not in params, because new params need everything to be compiled again.
++"""
++import json
++import os
++from enum import StrEnum
++
++from openpilot.common.hardware import PC
++from openpilot.common.hardware.hw import Paths
++from openpilot.common.swaglog import cloudlog
++
++
++class Option(StrEnum):
++  HOME = "home"
++  BOOT = "boot"
++  RECAP = "recap"
++  GAP = "gap"
++  SLOWDOWN = "slowdown"
++  TRAFFIC = "traffic"
++
++
++def file_path() -> str:
++  return os.path.join(Paths.comma_home() if PC else "/data", "x3_options.json")
++
++
++class PixelOptions:
++  def __init__(self, path: str | None = None):
++    self._path = path or file_path()
++    self._off: set[Option] = set()
++    self.news_seen = 0
++    try:
++      with open(self._path) as f:
++        data = json.load(f)
++      self._off = {option for option in Option if option in data.get("off", [])}
++      self.news_seen = int(data.get("news_seen", 0))
++    except FileNotFoundError:
++      pass
++    except Exception:  # cut short, or not ours: everything is on
++      cloudlog.exception("pixel options: could not read the file")
++
++  def on(self, option: Option) -> bool:
++    return option not in self._off
++
++  def set(self, option: Option, on: bool) -> None:
++    if on:
++      self._off.discard(option)
++    else:
++      self._off.add(option)
++    self._save()
++
++  def see_news(self, number: int) -> None:
++    if number > self.news_seen:
++      self.news_seen = number
++      self._save()
++
++  def _save(self) -> None:
++    temporary = self._path + ".tmp"
++    try:
++      with open(temporary, "w") as f:
++        json.dump({"off": sorted(self._off), "news_seen": self.news_seen}, f)
++        f.flush()
++        os.fsync(f.fileno())
++      os.replace(temporary, self._path)  # never half a file, also when the power goes
++    except OSError:  # a full disk. It holds until the next start
++      cloudlog.exception("pixel options: could not save them")
 diff --git a/openpilot/sunnypilot/selfdrive/ui/route_line.py b/openpilot/sunnypilot/selfdrive/ui/route_line.py
 new file mode 100644
 index 0000000..3662b89

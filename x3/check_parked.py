@@ -1,4 +1,4 @@
-"""Opens the real main screen, without a display, and goes through a boot, a drive, its recap and driving off again."""
+"""Opens the real main screen, without a display, and goes through a boot, the news, a drive, its recap, what you can tap and the switches."""
 import os, sys, time, tempfile
 os.environ.update(BIG="1", SCALE="1.0", OFFSCREEN="1")
 import raylib_nb as rl
@@ -21,7 +21,10 @@ with OpenpilotPrefix():
   top=lambda: type(gui_app.get_active_widget()).__name__
   def run(sec):
     for _ in range(int(sec*20)): next(it); T[0]+=.05
-  assert top()=="BootIntro", top(); run(2); assert top()=="BootIntro"; run(5); assert top()=="MainLayout", top(); print("boot intro comes and goes")
+  assert top()=="BootIntro", top(); run(2); assert top()=="BootIntro"; run(5); assert top()=="WhatsNew", top(); print("boot intro comes and goes, then what is new")
+  opt=ui_state.pixel_options; mid=NS(x=1000,y=500)
+  ui_state.ignition=True; run(.1); assert top()=="MainLayout"; assert opt.news_seen==0; ui_state.ignition=False; run(.2); assert top()=="WhatsNew"; print("comes back when you had no time to read it")
+  gui_app.get_active_widget()._handle_mouse_release(mid); run(.2); assert top()=="MainLayout" and opt.news_seen>0; print("a tap closes it for good")
   from openpilot.selfdrive.ui.sunnypilot.layouts.parked_screens import show_boot_intro
   boot_intro.time=NS(monotonic=lambda: 4000.0); show_boot_intro(); assert top()=="MainLayout"; print("not after a restart of the interface")
   # a drive: fed to the memory straight, the screen sees started/ignition
@@ -42,7 +45,25 @@ with OpenpilotPrefix():
   from openpilot.selfdrive.ui.sunnypilot.layouts.drive_recap import DriveRecap
   with mock.patch.object(DriveRecap,"_draw",side_effect=RuntimeError("test")): run(.3); assert top()=="MainLayout"
   print("a broken recap closes"); 
-  h=main._home_layout
+  import datetime
+  from openpilot.sunnypilot.selfdrive.ui import drive_memory
+  from openpilot.sunnypilot.selfdrive.ui.pixel_options import Option
+  h=main._home_layout; drive_memory.today=lambda p: datetime.date(2026,12,24); h._scene._refreshed=float("-inf")
+  h._refresh=lambda: None; type(ui_state.prime_state).is_paired=lambda s: True; mem.take_finished(); run(.2)
+  def tap(button):
+    b=getattr(h._scene,button); assert b is not None, button; h._handle_mouse_release(NS(x=b.x+b.width/2,y=b.y+b.height/2)); run(.2)
+  tap("week_button"); assert top()=="FiveWeeks", top(); run(1); assert top()=="FiveWeeks"; gui_app.get_active_widget()._handle_mouse_release(mid); run(.1); assert top()=="MainLayout"; print("five weeks open and close")
+  tap("drive_button"); r=gui_app.get_active_widget(); assert top()=="DriveRecap" and r._elapsed>=4.6 and r._page==0, top(); run(8); assert top()=="DriveRecap" and r._page>0; ui_state.ignition=True; run(.1); ui_state.ignition=False; run(.1); assert top()=="MainLayout"; print("the last recap opens again, at the numbers")
+  from openpilot.selfdrive.ui.widgets.offroad_alerts import AlertData
+  h.offroad_alert.sorted_alerts=[AlertData("x","Update failed. Try again.",1,True)]; h.alert_count=1; run(.1); tap("alert_button"); assert h.current_state.name=="ALERTS"
+  h._set_state(type(h.current_state).HOME); h.offroad_alert.sorted_alerts=[]; h.alert_count=0; print("a tap on an alert opens it")
+  from openpilot.selfdrive.ui.sunnypilot.layouts.settings.settings import PanelType
+  st=main._layouts[M.MainState.SETTINGS]; st.set_current_panel(PanelType.PIXELPILOT); main._set_current_layout(M.MainState.SETTINGS); run(.3)
+  for o in Option: st._panels[PanelType.PIXELPILOT].instance._switches[o].action_item.toggle._handle_mouse_release(mid); assert not opt.on(o), o
+  run(.2); main._set_current_layout(M.MainState.HOME); run(.2); assert h._scene.week_button is None and top()=="MainLayout"
+  drive(); run(.3); assert top()=="MainLayout"; assert mem.recent is not None; boot_intro.time=NS(monotonic=lambda: 40.0); show_boot_intro(); assert top()=="MainLayout"; print("every switch switches off")
+  for o in Option: opt.set(o,True)
+  run(.2); assert h._scene.week_button is not None; print("and on again")
   with mock.patch.object(type(h._scene),"draw_background",side_effect=RuntimeError("test")): run(.1)
   assert h._scene is None; run(.2); print("a broken scene leaves the stock home")
 sys.stdout.flush(); os._exit(0)

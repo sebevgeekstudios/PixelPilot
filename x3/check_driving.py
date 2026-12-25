@@ -92,5 +92,18 @@ with OpenpilotPrefix():
     print(name, "failed:", view.model_renderer.gap_line.failed, view._hud_renderer.note_pill.failed, "gap", view.model_renderer.gap_line.meter.shown)
     assert not view.model_renderer.gap_line.failed and not view._hud_renderer.note_pill.failed and not n.failed, name
     assert view.model_renderer.gap_line.meter.shown is not None, name
+  # switched off, nothing of it is drawn
+  from unittest import mock
+  from openpilot.sunnypilot.selfdrive.ui.pixel_options import Option
+  gap, pill = view.model_renderer.gap_line, view._hud_renderer.note_pill
+  def drawn(note):
+    fill(speed=65, d=23, long=False); note(); pill._alpha = 0.0
+    with mock.patch.object(gap, "_draw") as g:
+      for _ in range(3): next(it); view.render(full)
+    return g.called, pill._alpha > 0
+  assert drawn(curve) == (True, True) and drawn(traf) == (True, True)
+  for option, note, want in ((Option.GAP, curve, (False, True)), (Option.SLOWDOWN, curve, (True, False)), (Option.TRAFFIC, traf, (True, False))):
+    ui_state.pixel_options.set(option, False); assert drawn(note) == want, option; ui_state.pixel_options.set(option, True)
+  print("the driving switches work")
   print("driving screen ok")
 sys.stdout.flush(); os._exit(0)

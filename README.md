@@ -52,6 +52,16 @@ Your numbers, the shape of your route, your week, and how smooth the drive was. 
 
 The route page draws the way you went from GPS, with a start, an end and a scale. It is not a street map: it has no street names, and it is turned to fit the screen, so north is not always up.
 
+Tap **Last drive** on the home screen to see it again. The route stays until your next drive or a restart; the numbers stay after a restart too.
+
+### Your last five weeks
+Tap **This week** on the home screen for a square for every day, brighter the further you drove.
+
+![Five weeks of driving, one square for each day](images/five_weeks.png)
+
+### Alerts that say what is wrong
+The home screen says "Update failed" or "Device overheated" instead of only counting alerts. Tap it to read more.
+
 ### Small notes while you drive
 - **Following gap:** a line behind the car ahead. The gap in seconds appears only when it drops below 1.8 seconds.
 - **Why it is slowing down:** "Slowing for curve" or "Slowing for 45 limit", when sunnypilot controls the speed and those sunnypilot features are on.
@@ -64,6 +74,11 @@ The route page draws the way you went from GPS, with a start, an end and a scale
 | ![Traffic timer](images/note_traffic.png) | ![A comfortable gap](images/gap_comfortable.png) |
 
 These are information, not warnings. They make no sound, and nothing uses them to drive.
+
+### Switch off what you don't want
+**Settings → PixelPilot** has a switch for the home screen, boot scene, recap, following gap, slowdown notes and traffic timer. After an update with something new, a short card tells you what changed. You can open it again from there.
+
+![The PixelPilot settings](images/settings.png)
 
 *Screenshots are made on a computer with sample data, and the route is made up.*
 
@@ -98,7 +113,7 @@ Once a day, a job looks for a new sunnypilot `staging`. It adds these screens, r
 
 ## Your data
 
-- Daily totals, your bests and the numbers of your last drive are kept in one small file on the device. It has no locations, and PixelPilot does not upload it.
+- Daily totals for five weeks, your bests, and the numbers and speed graph of your last drive are kept in a small file on the device. It has no locations or times of day, and PixelPilot does not upload it. Your switches are in a second small file.
 - The route is held in memory, only to draw it after the drive, and is not saved by PixelPilot.
 - sunnypilot's own logging and uploads work as they always do, and can include your location. Its settings control that.
 

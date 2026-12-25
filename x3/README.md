@@ -10,6 +10,7 @@ If a run fails, `pixelpilot` is left as it was. The red step says why; usually t
 
 - Run it by hand: Actions, "update my 3X", "Run workflow".
 - Change the screens: replace `x3/3x.patch`. The job starts by itself.
+- Tell people about it: write `NEWS` in `whats_new.py` anew and make `NUMBER` one higher. The card comes up once on each device.
 - Go back to the official version: install `installer.comma.ai/sunnypilot/staging`.
 
 The patch may only touch the interface. The job refuses it if it touches driving code or anything that needs compiling.
