@@ -4909,10 +4909,10 @@ index 0000000..ec6e14d
 +    rl.rl_pop_matrix()
 diff --git a/openpilot/system/ui/sunnypilot/widgets/pixel_scene.py b/openpilot/system/ui/sunnypilot/widgets/pixel_scene.py
 new file mode 100644
-index 0000000..254aa6e
+index 0000000..8871bce
 --- /dev/null
 +++ b/openpilot/system/ui/sunnypilot/widgets/pixel_scene.py
-@@ -0,0 +1,612 @@
+@@ -0,0 +1,614 @@
 +"""
 +Copyright (c) 2021-, sunnypilot, and a number of other contributors.
 +
@@ -5408,8 +5408,10 @@ index 0000000..254aa6e
 +    # the body: tail, roof, windshield, hood and nose
 +    self._shape(x0, ground, ((1, 4), (0, 9), (0, 17), (3, 18), (10, 26), (42, 26), (57, 18), (72, 15), (75, 12), (75, 6), (73, 4)), body)
 +    self._shape(x0, ground, ((57, 18), (72, 15), (74, 13), (56, 16)), bright)  # the light on the hood
-+    self._shape(x0, ground, ((10, 27), (10, 25), (42, 25), (42, 27)), black)  # a dark roof
-+    self._shape(x0, ground, ((4, 25), (4, 24), (13, 24), (13, 26), (8, 26)), black)  # and its spoiler
++    self._shape(x0, ground, ((10, 27), (10, 25), (42, 25), (42, 27)), body)  # the roof, in the color of the body
++    self._shape(x0, ground, ((4, 25), (4, 24), (13, 24), (13, 26), (8, 26)), body)  # and its spoiler
++    self._box(x0 + 10, ground - 27, 32, 1, bright)  # the light along it
++    self._box(x0 + 4, ground - 24, 6, 1, shade)  # and the shadow under it
 +    # below the shoulder the doors fold along one diagonal, light above it and dark below
 +    self._shape(x0, ground, ((19, 14), (54, 5), (19, 5)), shade)
 +    self._shape(x0, ground, ((19, 9), (43, 5), (19, 5)), deep)
