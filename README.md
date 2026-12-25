@@ -84,7 +84,7 @@ These are information, not warnings. They make no sound, and nothing uses them t
 2. Go to **Settings → Software → Uninstall** and confirm.
 3. Go through setup, choose **Custom Software**, and enter:
    ```
-   sebevgeekstudios/ioniq5-3x
+   sebevgeekstudios/pixel-3x
    ```
 4. Put your settings back, and try the screens while parked before you drive.
 
