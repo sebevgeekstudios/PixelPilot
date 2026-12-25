@@ -26,7 +26,7 @@ done <<< "$changed"
 
 export GIT_AUTHOR_NAME="x3 updater" GIT_AUTHOR_EMAIL="x3-updater@users.noreply.github.com"
 export GIT_COMMITTER_NAME="$GIT_AUTHOR_NAME" GIT_COMMITTER_EMAIL="$GIT_AUTHOR_EMAIL"
-version="$(git log -1 --format=%s FETCH_HEAD)"
+version="$(git log -1 --format=%B FETCH_HEAD | head -1)"
 # one commit without a history, like sunnypilot's own staging: there is nothing missing that GitHub could refuse it for
 commit="$(git commit-tree "$(git write-tree)" -m "$version + comma 3X screens" -m "$(stamp "$staging")")"
 git reset -q --hard "$commit"
