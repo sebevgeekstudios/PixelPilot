@@ -81,6 +81,20 @@ with OpenpilotPrefix():
     show(); run(1); assert top()==name, f"{name} did not stay open with the car on: {top()}"
     ui_state.started=True; run(.05); assert top()=="MainLayout", f"{name} stayed open on a drive"; ui_state.started=False
   ui_state.ignition=False; run(.1); print("what you open stays open with the car on, and closes when a drive starts")
+  # the car is on and in park: home stays, and so do the boot scene and the news. The button at the bottom left or leaving park brings the camera
+  from openpilot.selfdrive.ui.layouts.sidebar import HOME_BTN
+  pw=ui_state.park_wait; button=NS(x=HOME_BTN.x+HOME_BTN.width/2,y=HOME_BTN.y+HOME_BTN.height/2); road=type(main._layouts[M.MainState.ONROAD])
+  with mock.patch.object(road,"_render"):
+    def leave_park(): pw.show_driving(); run(.1)
+    for leave in (leave_park, lambda: (main._sidebar._handle_mouse_release(button), run(.1))):
+      ui_state.ignition=ui_state.started=pw.waiting=True; run(.3); assert main._current_mode==M.MainState.HOME and main._sidebar.is_visible
+      boot_intro.time=NS(monotonic=lambda: 40.0); show_boot_intro(); run(1); assert top()=="BootIntro"; run(6); assert top()=="MainLayout"; boot_intro.time=NS(monotonic=lambda: 4000.0)
+      seen,opt.news_seen=opt.news_seen,0; run(.1); assert top()=="WhatsNew"; gui_app.get_active_widget()._handle_mouse_release(mid); run(.1); assert top()=="MainLayout" and opt.news_seen==seen
+      ps.show_five_weeks(); run(1); assert top()=="FiveWeeks"
+      if leave is not leave_park: gui_app.get_active_widget()._handle_mouse_release(mid); run(.1)
+      leave(); assert top()=="MainLayout" and main._current_mode==M.MainState.ONROAD and not main._sidebar.is_visible and not pw.waiting
+      ui_state.ignition=ui_state.started=False; run(.1); assert main._current_mode==M.MainState.HOME
+  print("home stays up until you leave park")
   ps.show_car_color(); run(.2); assert top()=="CarColor"; c=gui_app.get_active_widget()
   for name in list(c.swatches): press(c.swatches[name]); assert opt.car_color==name and top()=="CarColor"
   press(c.done); assert top()=="MainLayout"; print("every car color can be picked")

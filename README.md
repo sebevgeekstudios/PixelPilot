@@ -68,6 +68,11 @@ The route page draws the way you went from GPS, with a start, an end and a scale
 
 Tap **Last drive** on the home screen to see it again. The route stays until your next drive or a restart; the numbers stay after a restart too.
 
+### Home until you leave park
+With the car on, the home screen stays up until you leave park. Then the camera takes over for the rest of the drive. It also comes up right away when sunnypilot has something to tell you, or when it cannot tell which gear you are in.
+
+To see the camera while you are still in park, tap the round button at the bottom left. sunnypilot itself starts as it always does.
+
 ### Milestones
 The recap celebrates round numbers: 100, 250, 500 and 1,000 miles and on from there, both for how far you have driven with PixelPilot and for how much of that it steered. It counts kilometers if your device is set to metric.
 
@@ -95,7 +100,7 @@ The home screen says "Update failed" or "Device overheated" instead of only coun
 These are information, not warnings. They make no sound, and nothing uses them to drive.
 
 ### Make it yours
-**Settings → PixelPilot** is where you pick the car's color, add your birthday and erase your drive data. It also has a switch for the home screen, boot scene, recap, following gap, slowdown notes and traffic timer. After an update with something new, a short card tells you what changed. You can open it again from there.
+**Settings → PixelPilot** is where you pick the car's color, add your birthday and erase your drive data. It also has a switch for the home screen, boot scene, recap, home until you leave park, following gap, slowdown notes and traffic timer. After an update with something new, a short card tells you what changed. You can open it again from there.
 
 ![The PixelPilot settings](images/settings.png)
 
