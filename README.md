@@ -1,18 +1,115 @@
-# comma 3X screens for sunnypilot
+# Pixel Drive
 
-This branch keeps `ioniq5-3x` up to date: sunnypilot's `staging` plus the changes in `x3/3x.patch`.
+**A pixel-art look, drive stats and quieter driving notes for sunnypilot on the comma 3X.**
 
-Once a day `.github/workflows/update-3x.yaml` looks for a new `staging`. If there is one, it applies the patch, runs its
-tests and opens the real screens against the source that `staging` was made from. Only if all of that passes does it
-replace `ioniq5-3x`. The version before it stays available as `ioniq5-3x-previous`.
+![The home screen on a spring afternoon](images/home_day.png)
 
-If a run fails, `ioniq5-3x` is left as it was. The red step says why; usually the patch needs an update for the new version.
+Pixel Drive is sunnypilot's `staging` branch with a different interface. It changes only what the screen shows. Steering, braking, driver monitoring and the safety code are sunnypilot's own, unchanged.
 
-- Run it by hand: Actions, "update my 3X", "Run workflow".
-- Change the screens: replace `x3/3x.patch`. The job starts by itself.
-- Go back to the official version: install `installer.comma.ai/sunnypilot/staging`.
+> [!IMPORTANT]
+> This is an unofficial hobby project. It is not affiliated with or supported by sunnypilot, comma.ai or Hyundai. It is experimental, comes with no warranty, and you are responsible for driving at all times. Please don't take problems with it to the sunnypilot team.
 
-The patch may only touch the interface. The job refuses it if it touches driving code or anything that needs compiling.
-The device shows "This branch is not tested" when a drive starts, because this is not an official sunnypilot branch.
+## What you get
+
+### A home screen that matches outside
+A greeting, your car, whether it is ready to drive, and your week so far. The scenery changes with the season, and the sky follows the sun where you are. The trees with lights are only there in December.
+
+| Summer night | Fall afternoon |
+|:---:|:---:|
+| ![Home on a summer night](images/home_night.png) | ![Home on a fall afternoon](images/home_fall.png) |
+| **January morning** | **December evening** |
+| ![Home on a January morning](images/home_morning.png) | ![Home on a December evening](images/home_evening.png) |
+
+### Boot scenes for the season
+Five seasonal scenes:
+
+| Spring · Mar 20 to May 31 | Summer · Jun 1 to Sep 21 |
+|:---:|:---:|
+| ![Spring](images/boot_spring.png) | ![Summer](images/boot_summer.png) |
+| **Fall · Sep 22 to Nov 30** | **December · Dec 1 to 30** |
+| ![Fall](images/boot_fall.png) | ![December](images/boot_winter.png) |
+| **Winter · Jan 3 to Mar 19** | |
+| ![Winter](images/boot_plain_winter.png) | |
+
+And three for holidays:
+
+| Fourth of July · Jul 4 | Halloween · Oct 25 to Nov 1 |
+|:---:|:---:|
+| ![Fourth of July](images/boot_fourth_of_july.png) | ![Halloween](images/boot_halloween.png) |
+| **New Year · Dec 31 to Jan 2** | |
+| ![New Year](images/boot_new_year.png) | |
+
+### A recap when you park
+Your numbers, the shape of your route, your week, and how smooth the drive was. Tap to skip ahead. It closes by itself when you start the car.
+
+| The car pulls over | Your numbers |
+|:---:|:---:|
+| ![The car comes to a stop](images/recap_sunset.png) | ![Miles, minutes and top speed](images/recap_1b.png) |
+| **Your route** | **Your week** |
+| ![The route, from start to end, with a scale](images/recap_2.png) | ![The week](images/recap_3.png) |
+| **How smooth it was** | |
+| ![Smoothness](images/recap_4.png) | |
+
+The route page draws the way you went from GPS, with a start, an end and a scale. It is not a street map: it has no street names, and it is turned to fit the screen, so north is not always up.
+
+### Small notes while you drive
+- **Following gap:** a line behind the car ahead. The gap in seconds appears only when it drops below 1.8 seconds.
+- **Why it is slowing down:** "Slowing for curve" or "Slowing for 45 limit", when sunnypilot controls the speed and those sunnypilot features are on.
+- **Traffic timer:** how long you have been stuck in stop-and-go highway traffic.
+
+| Close gap | Slowing for a curve |
+|:---:|:---:|
+| ![A close gap](images/gap_very_close.png) | ![Slowing for a curve](images/note_curve.png) |
+| **Traffic timer** | **Comfortable gap** |
+| ![Traffic timer](images/note_traffic.png) | ![A comfortable gap](images/gap_comfortable.png) |
+
+These are information, not warnings. They make no sound, and nothing uses them to drive.
+
+*Screenshots are made on a computer with sample data, and the route is made up.*
+
+## Will it work for me?
+
+| | |
+|---|---|
+| **comma 3X** | Yes, this is what it is made for |
+| **comma 3, comma four** | Not supported |
+| **Car** | Any car that sunnypilot's `staging` supports. The pixel car is always an Ioniq 5 |
+
+## Install
+
+> [!WARNING]
+> Uninstalling your current software resets the 3X and erases what is stored on it. Write down your settings and save any drives you want to keep first.
+
+1. Park, and connect the 3X to Wi-Fi.
+2. Go to **Settings → Software → Uninstall** and confirm.
+3. Go through setup, choose **Custom Software**, and enter:
+   ```
+   sebevgeekstudios/ioniq5-3x
+   ```
+4. Put your settings back, and try the screens while parked before you drive.
+
+An orange "This branch is not tested" message when a drive starts is normal. The device shows it for every unofficial branch.
+
+**To go back to sunnypilot**, uninstall the same way and enter `sunnypilot/staging`.
+
+## Updates
+
+Once a day, a job looks for a new sunnypilot `staging`. It adds these screens, runs the tests, and opens the real interface. Only if all of that passes is the new version published. Otherwise you stay on the last one that worked. [How that works](x3/README.md).
+
+## Your data
+
+- Daily totals, your bests and the numbers of your last drive are kept in one small file on the device. It has no locations, and Pixel Drive does not upload it.
+- The route is held in memory, only to draw it after the drive, and is not saved by Pixel Drive.
+- sunnypilot's own logging and uploads work as they always do, and can include your location. Its settings control that.
+
+## Credits
+
+- [sunnypilot](https://github.com/sunnypilot/sunnypilot) and [openpilot](https://github.com/commaai/openpilot) make all of the driving software.
+- [tjinp20's sunnypilot fork](https://github.com/tjinp20/sunnypilot/tree/c4-screens) for the comma four is where this began. The drive tracking, route line, following gap, slowdown and traffic timer code comes from there, adapted for the 3X.
+- The pixel-art scenes, 3X layouts and update job were made for this project, with help from [Claude](https://claude.com/claude-code).
+
+## License
 
 This project uses software from Haibin Wen and SUNNYPILOT LLC and is licensed under a custom license requiring permission for use.
+
+It is free and open source. Commercial, for-profit or closed source use needs written permission from sunnypilot. See [LICENSE.md](LICENSE.md).

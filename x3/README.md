@@ -1,0 +1,18 @@
+# comma 3X screens for sunnypilot
+
+This branch keeps `ioniq5-3x` up to date: sunnypilot's `staging` plus the changes in `x3/3x.patch`.
+
+Once a day `.github/workflows/update-3x.yaml` looks for a new `staging`. If there is one, it applies the patch, runs its
+tests and opens the real screens against the source that `staging` was made from. Only if all of that passes does it
+replace `ioniq5-3x`. The version before it stays available as `ioniq5-3x-previous`.
+
+If a run fails, `ioniq5-3x` is left as it was. The red step says why; usually the patch needs an update for the new version.
+
+- Run it by hand: Actions, "update my 3X", "Run workflow".
+- Change the screens: replace `x3/3x.patch`. The job starts by itself.
+- Go back to the official version: install `installer.comma.ai/sunnypilot/staging`.
+
+The patch may only touch the interface. The job refuses it if it touches driving code or anything that needs compiling.
+The device shows "This branch is not tested" when a drive starts, because this is not an official sunnypilot branch.
+
+This project uses software from Haibin Wen and SUNNYPILOT LLC and is licensed under a custom license requiring permission for use.
