@@ -25,6 +25,37 @@ index 504a264..7a50bbd 100644
  
    def _setup_callbacks(self):
      self._sidebar.set_callbacks(on_settings=self._on_settings_clicked,
+diff --git a/openpilot/selfdrive/ui/layouts/onboarding.py b/openpilot/selfdrive/ui/layouts/onboarding.py
+index 4e6634f..348cfdf 100644
+--- a/openpilot/selfdrive/ui/layouts/onboarding.py
++++ b/openpilot/selfdrive/ui/layouts/onboarding.py
+@@ -3,6 +3,7 @@ from enum import IntEnum
+ import raylib_nb as rl
+ from openpilot.system.ui.lib.application import FontWeight, TextAlignment, gui_app
+ from openpilot.system.ui.lib.multilang import tr
++from openpilot.system.ui.sunnypilot.widgets.wordmark import draw_wordmark
+ from openpilot.system.ui.widgets import Widget
+ from openpilot.system.ui.widgets.button import Button, ButtonStyle
+ from openpilot.system.ui.widgets.label import Label
+@@ -28,7 +29,7 @@ class TermsPage(Widget):
+     self._on_accept = on_accept
+     self._on_decline = on_decline
+ 
+-    self._title = Label(tr("Welcome to sunnypilot"), font_size=90, font_weight=FontWeight.BOLD, text_alignment=TextAlignment.LEFT)
++    self._title = Label("based on sunnypilot", font_size=50, font_weight=FontWeight.MEDIUM, text_alignment=TextAlignment.LEFT)
+     self._desc = Label(tr("You must accept the Terms of Service to use sunnypilot. Read the latest terms at https://sunnypilot.ai/terms before continuing."),
+                        font_size=90, font_weight=FontWeight.MEDIUM, text_alignment=TextAlignment.LEFT)
+ 
+@@ -39,7 +40,8 @@ class TermsPage(Widget):
+     welcome_x = self._rect.x + 95
+     welcome_y = self._rect.y + 165
+     welcome_rect = rl.Rectangle(welcome_x, welcome_y, self._rect.width - welcome_x, 90)
+-    self._title.render(welcome_rect)
++    draw_wordmark(welcome_x, self._rect.y + 80, 14)
++    self._title.render(rl.Rectangle(welcome_x, self._rect.y + 196, welcome_rect.width, 60))
+ 
+     desc_x = welcome_x
+     # TODO: Label doesn't top align when wrapping
 diff --git a/openpilot/selfdrive/ui/layouts/sidebar.py b/openpilot/selfdrive/ui/layouts/sidebar.py
 index 9d36db9..5534684 100644
 --- a/openpilot/selfdrive/ui/layouts/sidebar.py
@@ -40,6 +71,22 @@ index 9d36db9..5534684 100644
      # Draw colored left edge (clipped rounded rectangle)
      edge_rect = rl.Rectangle(metric_rect.x + 4, metric_rect.y + 4, 100, 118)
      rl.begin_scissor_mode(int(metric_rect.x + 4), int(metric_rect.y), 18, int(metric_rect.height))
+diff --git a/openpilot/selfdrive/ui/onroad/alert_renderer.py b/openpilot/selfdrive/ui/onroad/alert_renderer.py
+index 75d5576..a5d631d 100644
+--- a/openpilot/selfdrive/ui/onroad/alert_renderer.py
++++ b/openpilot/selfdrive/ui/onroad/alert_renderer.py
+@@ -101,6 +101,11 @@ def get_alert(sm: messaging.SubMaster) -> Alert | None:
+   if not ui_state.received_since_started('selfdriveState'):
+     return None
+ 
++  # PixelPilot is not one of sunnypilot's tested branches, and its README says so. Only this message is another one here
++  if ss.alertType.startswith("startupMaster/"):
++    return Alert(text1="PixelPilot", text2=tr("Always keep hands on wheel and eyes on road"), size=ss.alertSize.raw, status=AlertStatus.normal,
++                 visual_alert=ss.alertHudVisual, alert_type=ss.alertType)
++
+   # Return current alert
+   return Alert(text1=ss.alertText1, text2=ss.alertText2, size=ss.alertSize.raw, status=ss.alertStatus.raw,
+                visual_alert=ss.alertHudVisual, alert_type=ss.alertType)
 diff --git a/openpilot/selfdrive/ui/onroad/model_renderer.py b/openpilot/selfdrive/ui/onroad/model_renderer.py
 index 6c2c9fe..c5cc012 100644
 --- a/openpilot/selfdrive/ui/onroad/model_renderer.py
@@ -122,10 +169,10 @@ index 0000000..9ece72e
 +      self._button(self.buttons[name], words, main=name == "save")
 diff --git a/openpilot/selfdrive/ui/sunnypilot/layouts/boot_intro.py b/openpilot/selfdrive/ui/sunnypilot/layouts/boot_intro.py
 new file mode 100644
-index 0000000..0af713b
+index 0000000..003ed8e
 --- /dev/null
 +++ b/openpilot/selfdrive/ui/sunnypilot/layouts/boot_intro.py
-@@ -0,0 +1,94 @@
+@@ -0,0 +1,106 @@
 +"""
 +Copyright (c) 2021-, sunnypilot, and a number of other contributors.
 +
@@ -140,7 +187,9 @@ index 0000000..0af713b
 +
 +import raylib_nb as rl
 +
++from openpilot.cereal import log
 +from openpilot.common.swaglog import cloudlog
++from openpilot.common.time_helpers import system_time_valid
 +from openpilot.selfdrive.ui.sunnypilot.layouts.look import car_paint, season_now
 +from openpilot.selfdrive.ui.ui_state import ui_state
 +from openpilot.system.ui.lib.application import gui_app, FontWeight, MousePos
@@ -150,8 +199,10 @@ index 0000000..0af713b
 +from openpilot.system.ui.sunnypilot.widgets.wordmark import COLUMNS, draw_wordmark
 +from openpilot.system.ui.widgets import Widget
 +
++NetworkType = log.DeviceState.NetworkType
 +JUST_BOOTED = 180.0  # seconds since the device was switched on. Later than this it is only the interface that restarted
 +SECONDS, FILL, FADE = 5.5, 4.4, 0.5
++LONGEST_WAIT = 4.5  # seconds more, for the clock
 +SPEED = 34  # cells of the scene per second
 +BLOCKS, BLOCK, STEP = 10, 40, 52  # the charge at the bottom
 +LOGO = 16  # one block of the name, twice as large as those of the scene
@@ -163,10 +214,16 @@ index 0000000..0af713b
 +    self._season = season or season_now()
 +    self._scene: PixelScene | None = None
 +    self._start: float | None = None
++    self._end = SECONDS
 +
 +  @staticmethod
 +  def wanted() -> bool:
 +    return time.monotonic() < JUST_BOOTED and not ui_state.started and not ui_state.ignition
++
++  @staticmethod
++  def _clock_is_coming() -> bool:
++    """The device has no time of its own. It gets it a few seconds after a boot when there is a network, and home looks wrong until then."""
++    return not system_time_valid() and ui_state.sm["deviceState"].networkType != NetworkType.none
 +
 +  def hide_event(self):
 +    super().hide_event()
@@ -186,7 +243,9 @@ index 0000000..0af713b
 +    if self._start is None:
 +      self._start = now
 +    t = now - self._start
-+    if t > SECONDS or ui_state.ignition or ui_state.started:
++    if self._end - FADE <= t < SECONDS - FADE + LONGEST_WAIT and self._clock_is_coming():
++      self._end = t + FADE
++    if t > self._end or ui_state.ignition or ui_state.started:
 +      self._close()
 +      return
 +    try:
@@ -217,7 +276,7 @@ index 0000000..0af713b
 +      if lit > 0:
 +        block(left + i * STEP, y, BLOCK, BLOCK, color(mix(CORAL, GOLD, i / BLOCKS), lit))
 +
-+    fade = smooth((t - (SECONDS - FADE)) / FADE)
++    fade = smooth((t - (self._end - FADE)) / FADE)
 +    if fade > 0:
 +      rl.draw_rectangle(int(rect.x), int(rect.y), int(rect.width), int(rect.height), color((0, 0, 0), fade))
 diff --git a/openpilot/selfdrive/ui/sunnypilot/layouts/car_color.py b/openpilot/selfdrive/ui/sunnypilot/layouts/car_color.py
@@ -459,10 +518,10 @@ index 0000000..8c3373f
 +      block(0, i * self.square + 14, width, 1, tint)
 diff --git a/openpilot/selfdrive/ui/sunnypilot/layouts/drive_recap.py b/openpilot/selfdrive/ui/sunnypilot/layouts/drive_recap.py
 new file mode 100644
-index 0000000..db21f9d
+index 0000000..274bd80
 --- /dev/null
 +++ b/openpilot/selfdrive/ui/sunnypilot/layouts/drive_recap.py
-@@ -0,0 +1,414 @@
+@@ -0,0 +1,415 @@
 +"""
 +Copyright (c) 2021-, sunnypilot, and a number of other contributors.
 +
@@ -588,6 +647,7 @@ index 0000000..db21f9d
 +    self._scene = PixelScene(4 * 2 * CANVAS_HEIGHT, 4 * CANVAS_HEIGHT, season_now(), color=car_paint())
 +    self._painted = False  # once the car stands still, so does the picture
 +    self._skip = SUNSET_SECONDS if again else 0.0
++    self._again = again
 +    self._start = rl.get_time() - self._skip
 +
 +    self._pages: list[Callable[[rl.Rectangle, float], None]] = [self._render_recap]
@@ -635,7 +695,8 @@ index 0000000..db21f9d
 +
 +  def _update_state(self):
 +    super()._update_state()
-+    if ui_state.ignition or not device.awake:  # driving off, or the screen went dark: next time you want to see home
++    leaving = ui_state.started if self._again else ui_state.ignition  # one you opened yourself stays while the car is only on
++    if leaving or not device.awake:  # or the screen went dark: next time you want to see home
 +      self._close()
 +    elif self._page == self._art_page:  # nothing is left of it at the end, so it is never the one that stays
 +      if rl.get_time() - self._page_start >= drive_art.SECONDS:
@@ -679,7 +740,7 @@ index 0000000..db21f9d
 +      hour = SUNSET_HOUR - 0.6 + (NIGHT_HOUR - SUNSET_HOUR + 0.6) * smooth(t / SUNSET_SECONDS)
 +      self._scene.paint(hour, t, travel, lamps=1 - smooth((t - STOP_SECONDS) / 0.6))
 +      self._painted = t >= SUNSET_SECONDS
-+    self._scene.show(rect)
++    self._scene.show(rect, VEIL, 0.80 * smooth((t - SUNSET_SECONDS) / 0.8) if t > SUNSET_SECONDS else 0.0)
 +
 +  def _draw(self, rect: rl.Rectangle):
 +    t = self._elapsed
@@ -687,7 +748,6 @@ index 0000000..db21f9d
 +    if goodbye > 0.01:
 +      self._text(tr("That's a wrap"), rect.width / 2, 26, 52, FontWeight.SEMI_BOLD, goodbye, align=0.5)
 +    if t > SUNSET_SECONDS:
-+      rl.draw_rectangle(0, 0, math.ceil(rect.width), math.ceil(rect.height), color(VEIL, 0.80 * smooth((t - SUNSET_SECONDS) / 0.8)))
 +      self._render_pages(rect, rl.get_time() - self._page_start)
 +
 +  def _render_pages(self, rect: rl.Rectangle, t: float):
@@ -1081,10 +1141,10 @@ index 44fc669..af6a037 100644
 +                  self.header_rect.y + (self.header_rect.height - ROWS * BRAND_BLOCK) / 2, BRAND_BLOCK)
 diff --git a/openpilot/selfdrive/ui/sunnypilot/layouts/home_scene.py b/openpilot/selfdrive/ui/sunnypilot/layouts/home_scene.py
 new file mode 100644
-index 0000000..fd1accd
+index 0000000..c0a8e9f
 --- /dev/null
 +++ b/openpilot/selfdrive/ui/sunnypilot/layouts/home_scene.py
-@@ -0,0 +1,246 @@
+@@ -0,0 +1,267 @@
 +"""
 +Copyright (c) 2021-, sunnypilot, and a number of other contributors.
 +
@@ -1098,6 +1158,7 @@ index 0000000..fd1accd
 +clock is set, it says "Welcome back" under an evening sky.
 +"""
 +import datetime
++import math
 +import re
 +
 +import numpy as np
@@ -1117,6 +1178,8 @@ index 0000000..fd1accd
 +from openpilot.system.ui.sunnypilot.widgets.pixels import CORAL, GOLD, WHITE, RGB, block, color, mix
 +
 +REFRESH_INTERVAL = 2.0  # seconds
++CHANGE, BAND = 0.8, 16  # seconds and rows of the screen: a new sky comes in a band at a time
++BANDS = (0, 4, 2, 6, 1, 5, 3, 7)  # which of every eight go first
 +HORIZON, CAR_AT, SUN_AT = 0.545, 0.78, 0.775  # clear of the text and the cards
 +TRAVEL = 40.84  # where along the road it is parked, with its wheels straight
 +
@@ -1192,6 +1255,8 @@ index 0000000..fd1accd
 +    self._refreshed = float("-inf")
 +    self._pixels: np.ndarray | None = None
 +    self._painted: tuple | None = None
++    self._before: np.ndarray | None = None  # the sky that is going away
++    self._changed = float("-inf")
 +    self.forget_buttons()
 +
 +  def forget_buttons(self) -> None:
@@ -1227,11 +1292,27 @@ index 0000000..fd1accd
 +    painted = self._hour, self._season.name, self._phase_step(), car_paint(), place.shape
 +    if whole and self._pixels is not None and self._painted == painted:
 +      np.copyto(place, self._pixels)
++      self._keep_some_of_before(place, now)
 +      return
 +    self._draw_scene(rect)
 +    if whole:
 +      rl.cpu.target_raylib()
++      self._before, self._changed = self._pixels, now
 +      self._pixels, self._painted = place.copy(), painted
++      self._keep_some_of_before(place, now)
++
++  def _keep_some_of_before(self, place: np.ndarray, now: float) -> None:
++    """The clock is often set a moment after a boot. The sky then changes softly instead of all at once."""
++    if self._before is None:
++      return
++    share = (now - self._changed) / CHANGE
++    if share >= 1 or self._before.shape != place.shape:
++      self._before = None
++      return
++    for i in range(math.ceil(place.shape[0] / BAND)):
++      if BANDS[i % len(BANDS)] >= share * len(BANDS):
++        rows = slice(i * BAND, (i + 1) * BAND)
++        np.copyto(place[rows], self._before[rows])
 +
 +  def _phase_step(self) -> int | None:
 +    return None if self._phase is None else round(self._phase * 200)  # the moon does not change by the minute
@@ -1333,7 +1414,7 @@ index 0000000..fd1accd
 +      self._text(letter, x + 15, bottom + 16, 32, FontWeight.SEMI_BOLD if today else FontWeight.MEDIUM, 1.0 if today else 0.55, align=0.5)
 diff --git a/openpilot/selfdrive/ui/sunnypilot/layouts/look.py b/openpilot/selfdrive/ui/sunnypilot/layouts/look.py
 new file mode 100644
-index 0000000..e0bfd71
+index 0000000..47d8975
 --- /dev/null
 +++ b/openpilot/selfdrive/ui/sunnypilot/layouts/look.py
 @@ -0,0 +1,19 @@
@@ -1347,21 +1428,50 @@ index 0000000..e0bfd71
 +"""
 +from openpilot.selfdrive.ui.ui_state import ui_state
 +from openpilot.system.ui.sunnypilot.widgets import pixel_scene
-+from openpilot.system.ui.sunnypilot.widgets.pixel_scene import CAR_COLORS, SILVER, Paint, Season
++from openpilot.system.ui.sunnypilot.widgets.pixel_scene import Paint, Season, paint_named
 +
 +
 +def season_now() -> Season:
-+  return pixel_scene.season_now(ui_state.pixel_options.birthday)
++  return pixel_scene.season_now(ui_state.pixel_options.birthday, ui_state.drive_memory.last_day)
 +
 +
 +def car_paint() -> Paint:
-+  return CAR_COLORS.get(ui_state.pixel_options.car_color, SILVER)
++  return paint_named(ui_state.pixel_options.car_color)
+diff --git a/openpilot/selfdrive/ui/sunnypilot/layouts/onboarding.py b/openpilot/selfdrive/ui/sunnypilot/layouts/onboarding.py
+index 4b91ac3..842428c 100644
+--- a/openpilot/selfdrive/ui/sunnypilot/layouts/onboarding.py
++++ b/openpilot/selfdrive/ui/sunnypilot/layouts/onboarding.py
+@@ -8,6 +8,7 @@ import raylib_nb as rl
+ from openpilot.selfdrive.ui.ui_state import ui_state
+ from openpilot.system.ui.lib.application import FontWeight, TextAlignment
+ from openpilot.system.ui.lib.multilang import tr
++from openpilot.system.ui.sunnypilot.widgets.wordmark import draw_wordmark
+ from openpilot.system.ui.widgets import Widget
+ from openpilot.system.ui.widgets.button import Button, ButtonStyle
+ from openpilot.system.ui.widgets.label import Label
+@@ -20,7 +21,7 @@ class SunnylinkConsentPage(Widget):
+     self._done_callback = done_callback
+     self._step = 0
+ 
+-    self._title = self._child(Label(tr("sunnylink"), font_size=90, font_weight=FontWeight.AUDIOWIDE, text_alignment=TextAlignment.LEFT))
++    self._title = self._child(Label(tr("sunnylink"), font_size=90, font_weight=FontWeight.BOLD, text_alignment=TextAlignment.LEFT))
+ 
+     self._content = [
+       {
+@@ -68,6 +69,7 @@ class SunnylinkConsentPage(Widget):
+     welcome_x = self._rect.x + 95
+     welcome_y = self._rect.y + 165
+     welcome_rect = rl.Rectangle(welcome_x, welcome_y, self._rect.width - welcome_x, 90)
++    draw_wordmark(welcome_x, self._rect.y + 70, 9)
+     self._title.render(welcome_rect)
+ 
+     desc_x = welcome_x
 diff --git a/openpilot/selfdrive/ui/sunnypilot/layouts/parked_card.py b/openpilot/selfdrive/ui/sunnypilot/layouts/parked_card.py
 new file mode 100644
-index 0000000..3ca46be
+index 0000000..2aa0572
 --- /dev/null
 +++ b/openpilot/selfdrive/ui/sunnypilot/layouts/parked_card.py
-@@ -0,0 +1,79 @@
+@@ -0,0 +1,78 @@
 +"""
 +Copyright (c) 2021-, sunnypilot, and a number of other contributors.
 +
@@ -1405,7 +1515,7 @@ index 0000000..3ca46be
 +
 +  def _update_state(self):
 +    super()._update_state()
-+    if ui_state.ignition or not device.awake:
++    if ui_state.started or not device.awake:  # not at ignition: the car can be on for long before a drive starts
 +      self._close()
 +
 +  def _handle_mouse_release(self, mouse_pos: MousePos):
@@ -1416,8 +1526,7 @@ index 0000000..3ca46be
 +    try:
 +      if self._scene is None:
 +        self._scene = self._new_scene(rect)
-+      self._scene.show(rect)
-+      rl.draw_rectangle(int(rect.x), int(rect.y), int(rect.width), int(rect.height), color(NIGHT, self.VEIL))
++      self._scene.show(rect, NIGHT, self.VEIL)
 +      self._draw(rect)
 +    except Exception:  # an extra must never take the interface down with it
 +      cloudlog.exception("parked card: closed after an error")
@@ -1443,10 +1552,10 @@ index 0000000..3ca46be
 +    rl.draw_text_ex(font, words, rl.Vector2(round(x - width * align), round(y)), size, 0, color(tint, alpha))
 diff --git a/openpilot/selfdrive/ui/sunnypilot/layouts/parked_screens.py b/openpilot/selfdrive/ui/sunnypilot/layouts/parked_screens.py
 new file mode 100644
-index 0000000..2cbd8b7
+index 0000000..45fcd5b
 --- /dev/null
 +++ b/openpilot/selfdrive/ui/sunnypilot/layouts/parked_screens.py
-@@ -0,0 +1,117 @@
+@@ -0,0 +1,116 @@
 +"""
 +Copyright (c) 2021-, sunnypilot, and a number of other contributors.
 +
@@ -1468,7 +1577,6 @@ index 0000000..2cbd8b7
 +from openpilot.selfdrive.ui.sunnypilot.layouts.parked_card import ParkedCard
 +from openpilot.selfdrive.ui.sunnypilot.layouts.whats_new import WhatsNew
 +from openpilot.selfdrive.ui.ui_state import device, ui_state
-+from openpilot.sunnypilot.selfdrive.ui import drive_memory
 +from openpilot.sunnypilot.selfdrive.ui.car_name import current_car
 +from openpilot.sunnypilot.selfdrive.ui.drive_tracker import Drive
 +from openpilot.sunnypilot.selfdrive.ui.pixel_options import Option
@@ -1559,7 +1667,7 @@ index 0000000..2cbd8b7
 +
 +def show_five_weeks() -> None:
 +  try:
-+    today = drive_memory.today(ui_state.params)
++    today = ui_state.drive_memory.day(ui_state.params)
 +    if today is not None:
 +      gui_app.push_widget(FiveWeeks(ui_state.drive_memory.log, today, ui_state.is_metric))
 +  except Exception:
@@ -2222,10 +2330,10 @@ index 0000000..c28e25a
 +    assert (THURSDAY + 3 * DAY - (monday - 28 * DAY)).days < KEEP_DAYS  # none of them has been thrown away yet
 diff --git a/openpilot/selfdrive/ui/sunnypilot/tests/test_drive_memory.py b/openpilot/selfdrive/ui/sunnypilot/tests/test_drive_memory.py
 new file mode 100644
-index 0000000..790f682
+index 0000000..98decbf
 --- /dev/null
 +++ b/openpilot/selfdrive/ui/sunnypilot/tests/test_drive_memory.py
-@@ -0,0 +1,161 @@
+@@ -0,0 +1,171 @@
 +"""
 +Copyright (c) 2021-, sunnypilot, and a number of other contributors.
 +
@@ -2242,7 +2350,7 @@ index 0000000..790f682
 +from openpilot.cereal import messaging
 +from openpilot.common.test import OpenpilotTestCase
 +from openpilot.sunnypilot.selfdrive.ui import drive_memory
-+from openpilot.sunnypilot.selfdrive.ui.drive_log import DriveLog
++from openpilot.sunnypilot.selfdrive.ui.drive_log import Day, DriveLog
 +from openpilot.sunnypilot.selfdrive.ui.drive_memory import DriveMemory
 +from openpilot.sunnypilot.selfdrive.ui.drive_tracker import Drive
 +from openpilot.sunnypilot.selfdrive.ui.milestones import Kind, Milestone
@@ -2387,6 +2495,16 @@ index 0000000..790f682
 +    assert memory.take_finished() is None and memory.clear()  # nothing left, and that is fine
 +    self.drive(memory, 600, start=5000)
 +    assert DriveMemory(self.path).log.drives == 1
++
++  def test_the_last_week_until_the_clock_is_set(self):
++    memory = DriveMemory(self.path)
++    with mock.patch.object(drive_memory, "today", return_value=None):
++      assert memory.week(None) is None
++      memory.log.days[datetime.date(2026, 12, 24)] = Day(1000.0, 60.0, 30.0, 2)
++      week = memory.week(None)
++      assert week is not None and week.drives == 2
++    with mock.patch.object(drive_memory, "today", return_value=datetime.date(2026, 12, 28)):
++      self.assertEqual(memory.week(None).drives, 0)  # the real day goes first
 diff --git a/openpilot/selfdrive/ui/sunnypilot/tests/test_drive_tracker.py b/openpilot/selfdrive/ui/sunnypilot/tests/test_drive_tracker.py
 new file mode 100644
 index 0000000..b5206c5
@@ -2921,10 +3039,10 @@ index 0000000..faa95c3
 +    self.assertEqual(birthday_of([12, 31]), (12, 31))
 diff --git a/openpilot/selfdrive/ui/sunnypilot/tests/test_pixel_scene.py b/openpilot/selfdrive/ui/sunnypilot/tests/test_pixel_scene.py
 new file mode 100644
-index 0000000..d932a1b
+index 0000000..4818d08
 --- /dev/null
 +++ b/openpilot/selfdrive/ui/sunnypilot/tests/test_pixel_scene.py
-@@ -0,0 +1,93 @@
+@@ -0,0 +1,104 @@
 +"""
 +Copyright (c) 2021-, sunnypilot, and a number of other contributors.
 +
@@ -2966,6 +3084,17 @@ index 0000000..d932a1b
 +  def test_every_day_has_one(self):
 +    for i in range(366):
 +      self.assertIn(p.season_on(datetime.date(2028, 1, 1) + datetime.timedelta(i)), p.ALL)
++
++  def test_the_season_of_the_last_drive_until_the_clock_is_set(self):
++    with patch.object(p, "system_time_valid", return_value=False):
++      for month, day, season in ((12, 24, p.WINTER), (4, 5, p.SPRING), (1, 1, p.WINTER), (7, 4, p.SUMMER), (2, 14, p.PLAIN_WINTER), (11, 26, p.FALL)):
++        self.assertIs(p.season_now((month, day), datetime.date(2026, month, day)), season, (month, day))
++
++  def test_car_only(self):
++    scene = p.PixelScene(1120, 272, p.PLAIN_WINTER, 20 / 34, 50 / 140)
++    right = scene.paint_car_only(0, 0).copy()
++    self.assertEqual(right[:4].max(), 0)  # nothing above the car, so the name has room
++    np.testing.assert_array_equal(scene.paint_car_only(0, 0, left=True), right[:, ::-1])
 +
 +  def test_no_holiday_while_the_clock_is_unset(self):
 +    with patch.object(p, "system_time_valid", return_value=False):
@@ -3393,10 +3522,10 @@ index 0000000..e0946cc
 +if __name__ == "__main__":
 +  unittest.main()
 diff --git a/openpilot/selfdrive/ui/sunnypilot/ui_state.py b/openpilot/selfdrive/ui/sunnypilot/ui_state.py
-index 2fe4147..e8dcc43 100644
+index 2fe4147..8a797aa 100644
 --- a/openpilot/selfdrive/ui/sunnypilot/ui_state.py
 +++ b/openpilot/selfdrive/ui/sunnypilot/ui_state.py
-@@ -13,6 +13,9 @@ from opendbc.sunnypilot.car.interfaces import has_bsm
+@@ -13,8 +13,13 @@ from opendbc.sunnypilot.car.interfaces import has_bsm
  from openpilot.common.params import Params
  from openpilot.selfdrive.ui.sunnypilot.layouts.settings.display import OnroadBrightness
  from openpilot.sunnypilot.models.helpers import ACTIVE_BUNDLE_KEYS, get_active_source
@@ -3405,19 +3534,28 @@ index 2fe4147..e8dcc43 100644
 +from openpilot.sunnypilot.selfdrive.ui.pixel_options import PixelOptions
  from openpilot.sunnypilot.sunnylink.sunnylink_state import SunnylinkState
  from openpilot.system.ui.lib.application import gui_app
++from openpilot.system.ui.sunnypilot.widgets.pixel_scene import paint_named
++from openpilot.system.ui.sunnypilot.widgets.pixel_screen_saver import PixelScreenSaver
  from openpilot.system.ui.sunnypilot.widgets.screen_saver import ScreenSaverSP
-@@ -52,6 +55,10 @@ class UIStateSP:
-     self.screensaver = ScreenSaverSP(params=self.params)
+ 
+ OpenpilotState = log.SelfdriveState.OpenpilotState
+@@ -49,9 +54,14 @@ class UIStateSP:
+ 
+     self.sunnylink_state = SunnylinkState()
+ 
+-    self.screensaver = ScreenSaverSP(params=self.params)
++    self.pixel_options = PixelOptions()
++    self.screensaver = PixelScreenSaver(self.params, lambda: paint_named(self.pixel_options.car_color)) if gui_app.big_ui() else \
++                       ScreenSaverSP(params=self.params)
      self.screensaver_enabled: bool = False
  
-+    self.pixel_options = PixelOptions()
 +    self.driving_notes = DrivingNotes()
 +    self.drive_memory = DriveMemory()
 +
      self.active_bundle = None
      self.model_runner_tinygrad: bool = False
      self.active_runner_tinygrad: bool = False
-@@ -80,6 +87,8 @@ class UIStateSP:
+@@ -80,6 +90,8 @@ class UIStateSP:
        self.sunnylink_state.start()
      else:
        self.sunnylink_state.stop()
@@ -3658,10 +3796,10 @@ index 0000000..b522af5
 +                sum(day.steered for day in days) / moving if moving > 0 else 0.0)
 diff --git a/openpilot/sunnypilot/selfdrive/ui/drive_memory.py b/openpilot/sunnypilot/selfdrive/ui/drive_memory.py
 new file mode 100644
-index 0000000..ccc8a46
+index 0000000..5045bbf
 --- /dev/null
 +++ b/openpilot/sunnypilot/selfdrive/ui/drive_memory.py
-@@ -0,0 +1,198 @@
+@@ -0,0 +1,207 @@
 +"""
 +Copyright (c) 2021-, sunnypilot, and a number of other contributors.
 +
@@ -3794,8 +3932,17 @@ index 0000000..ccc8a46
 +      os.fsync(f.fileno())
 +    os.replace(temporary, self._path)  # never half a file, also when the power goes
 +
++  @property
++  def last_day(self) -> datetime.date | None:
++    """The day of your last drive."""
++    return max(self.log.days, default=None)
++
++  def day(self, params) -> datetime.date | None:
++    """Today. The device does not know it until it has the time from the network or GPS, and until then it is the day of your last drive."""
++    return today(params) or self.last_day
++
 +  def week(self, params) -> Week | None:
-+    day = today(params)
++    day = self.day(params)
 +    return self.log.week(day) if day is not None else None
 +
 +  def update(self, ui_state, now: float | None = None) -> None:
@@ -4748,10 +4895,10 @@ index 0000000..ec6e14d
 +    rl.rl_pop_matrix()
 diff --git a/openpilot/system/ui/sunnypilot/widgets/pixel_scene.py b/openpilot/system/ui/sunnypilot/widgets/pixel_scene.py
 new file mode 100644
-index 0000000..fbde620
+index 0000000..f0794ef
 --- /dev/null
 +++ b/openpilot/system/ui/sunnypilot/widgets/pixel_scene.py
-@@ -0,0 +1,567 @@
+@@ -0,0 +1,611 @@
 +"""
 +Copyright (c) 2021-, sunnypilot, and a number of other contributors.
 +
@@ -4773,6 +4920,7 @@ index 0000000..fbde620
 +import raylib_nb as rl
 +
 +from openpilot.common.time_helpers import system_time_valid
++from openpilot.system.ui.lib.application import gui_app
 +from openpilot.system.ui.sunnypilot.widgets.pixels import RGB, mix, smooth
 +
 +CELL = 8  # pixels of the screen for one of the scene, each way
@@ -4819,6 +4967,10 @@ index 0000000..fbde620
 +  "green": paint_of((92, 116, 92), 0.32),
 +  "red": paint_of((190, 44, 52), 0.34),
 +}
++
++
++def paint_named(name: str) -> Paint:
++  return CAR_COLORS.get(name, SILVER)
 +
 +
 +@dataclass(frozen=True)
@@ -4871,9 +5023,15 @@ index 0000000..fbde620
 +  return [season for since, season in CALENDAR if since <= (day.month, day.day)][-1]
 +
 +
-+def season_now(birthday: tuple[int, int] | None = None) -> Season:
-+  """Never a holiday on a guess: the clock can still be unset shortly after a boot."""
-+  return season_on(datetime.date.today(), birthday) if system_time_valid() else PLAIN_WINTER
++def season_now(birthday: tuple[int, int] | None = None, last_day: datetime.date | None = None) -> Season:
++  """The clock can still be unset shortly after a boot. Then it is the season of last_day, but never a holiday on a guess."""
++  if system_time_valid():
++    return season_on(datetime.date.today(), birthday)
++  if last_day is None:
++    return PLAIN_WINTER
++  while season_on(last_day).words:
++    last_day -= datetime.timedelta(days=1)
++  return season_on(last_day)
 +
 +
 +HEART = (".oo.##.", "ooo####", "oo#####", ".#####.", "..###..", "...#...")
@@ -4938,6 +5096,11 @@ index 0000000..fbde620
 +    x0, y0 = round(x), round(y)
 +    part = self.image[max(y0, 0):max(y0 + round(h), 0), max(x0, 0):max(x0 + round(w), 0)]
 +    part += (np.asarray(tint, np.float32) - part) * alpha
++
++  @staticmethod
++  def _around(x: int, y: int, w: int, h: int) -> tuple[slice, slice]:
++    """The part of the picture to work on, so not all of it is searched."""
++    return slice(max(y, 0), max(y + h, 0)), slice(max(x, 0), max(x + w, 0))
 +
 +  def _dots(self, x: np.ndarray, y: np.ndarray, tint, alpha=1.0) -> None:
 +    x, y = np.asarray(x).astype(int), np.asarray(y).astype(int)
@@ -5220,10 +5383,11 @@ index 0000000..fbde620
 +    trim, black = lit((52, 57, 70)), lit((24, 27, 36))
 +    glass, shine = mix(lit((34, 43, 60)), sky.low, 0.10), mix(lit((78, 98, 124)), sky.low, 0.22)
 +    if lamps > 0.02:
-+      ahead = self._x - (x0 + CAR_LENGTH - 1)
-+      inside = (ahead >= 0) & (ahead < 46) & (np.abs(self._y - (ground - 12) - ahead * 0.13) < 2 + ahead * 0.17)
-+      share = np.floor((1 - ahead / 46) * 5 + self._bayer) / 5 * 0.36 * lamps * max(sky.dark, 0.25)
-+      self.image[inside] += (np.asarray((255, 242, 206), np.float32) - self.image[inside]) * np.clip(share[inside], 0, 1)[:, None]
++      part = self._around(x0 + CAR_LENGTH - 1, ground - 26, 46, 40)
++      ahead, beam = self._x[part] - (x0 + CAR_LENGTH - 1), self.image[part]
++      inside = np.abs(self._y[part] - (ground - 12) - ahead * 0.13) < 2 + ahead * 0.17
++      share = np.floor((1 - ahead / 46) * 5 + self._bayer[part]) / 5 * 0.36 * lamps * max(sky.dark, 0.25)
++      beam[inside] += (np.asarray((255, 242, 206), np.float32) - beam[inside]) * np.clip(share[inside], 0, 1)[:, None]
 +      self._light(x0 - 1, ground - 14, 11, (255, 40, 50), 0.5 * lamps * max(sky.dark, 0.3))
 +    self._box(x0 + 2, ground - 1, CAR_LENGTH - 4, 2, (12, 14, 24), 0.7)  # its shadow
 +
@@ -5252,13 +5416,14 @@ index 0000000..fbde620
 +    for wheel in WHEELS:
 +      self._shape(x0, ground, ((wheel - 9, 3), (wheel - 8, 9), (wheel - 4, 14), (wheel + 4, 14), (wheel + 8, 9), (wheel + 9, 3)), trim)
 +      cx, cy = x0 + wheel, ground - 6
-+      across, down = self._x - cx, self._y - cy
++      part = self._around(cx - 7, cy - 7, 15, 15)
++      across, down, tire = self._x[part] - cx, self._y[part] - cy, self.image[part]
 +      far = np.hypot(across, down)
-+      self.image[far < 6.5] = (15, 17, 24)
++      tire[far < 6.5] = (15, 17, 24)
 +      rim = far < 4.6
-+      self.image[rim] = lit((176, 184, 198))
++      tire[rim] = lit((176, 184, 198))
 +      slots = np.cos(4 * (np.arctan2(down, across) - travel / 6.5))
-+      self.image[rim & (far > 1.5) & (far < 3.7) & (slots < -0.2)] = lit((40, 45, 58))  # square holes, which turn with it
++      tire[rim & (far > 1.5) & (far < 3.7) & (slots < -0.2)] = lit((40, 45, 58))  # square holes, which turn with it
 +    # square lamps
 +    red, white = mix((120, 24, 34), (255, 56, 60), lamps), mix((186, 194, 206), (255, 252, 236), lamps)
 +    self._box(x0, ground - 16, 5, 4, black)
@@ -5303,10 +5468,21 @@ index 0000000..fbde620
 +      self._draw_hearts(t)
 +    return self.image
 +
-+  def show(self, rect: rl.Rectangle) -> None:
-+    """Puts what was painted last on the screen."""
++  def paint_car_only(self, t: float, travel: float, left: bool = False) -> np.ndarray:
++    """The car by day with its lamps on, and black around it. left is the way it faces."""
++    self.image[:] = 0
++    self._draw_car(sky_at(12), travel, t, 1.0)
++    if left:
++      self.image = self.image[:, ::-1].copy()
++    return self.image
++
++  def show(self, rect: rl.Rectangle, veil: RGB = (0, 0, 0), hidden: float = 0.0) -> None:
++    """Puts what was painted last on the screen. hidden is how much of it is under a veil of that color, which costs almost nothing here."""
++    image = self.image + (np.asarray(veil, np.float32) - self.image) * hidden if hidden > 0 else self.image
 +    pixels = np.full((self.h, self.w, 4), 255, np.uint8)
-+    pixels[..., :3] = np.clip(self.image, 0, 255)
++    pixels[..., :3] = np.clip(image, 0, 255)
++    if self._copy_to_screen(pixels, rect):
++      return
 +    if self._texture is None:
 +      image = rl.Image(None, self.w, self.h, 1, rl.PixelFormat.PIXELFORMAT_UNCOMPRESSED_R8G8B8A8)
 +      self._texture = rl.load_texture_from_image(image)
@@ -5315,10 +5491,103 @@ index 0000000..fbde620
 +    source = rl.Rectangle(0, 0, rect.width / CELL, rect.height / CELL)
 +    rl.draw_texture_pro(self._texture, source, rect, rl.Vector2(0, 0), 0, rl.WHITE)
 +
++  @staticmethod
++  def _copy_to_screen(pixels: np.ndarray, rect: rl.Rectangle) -> bool:
++    """Enlarges straight into the memory of the screen, about ten times as fast as a texture on the 3X. False when rect is not all on
++    the screen, or the screen has another scale."""
++    x, y, w, h = round(rect.x), round(rect.y), round(rect.width), round(rect.height)
++    rl.cpu.target_raylib()
++    screen = rl.cpu.screen()
++    if screen.shape != (gui_app.height, gui_app.width, 4) or x < 0 or y < 0 or x + w > gui_app.width or y + h > gui_app.height or \
++       w > pixels.shape[1] * CELL or h > pixels.shape[0] * CELL:
++      return False
++    place = screen[screen.shape[0] - y - h:screen.shape[0] - y, x:x + w][::-1]  # its first row is the lowest one
++    wide = np.repeat(pixels.view(np.uint32)[..., 0], CELL, axis=1)[:, :w]
++    np.copyto(place.view(np.uint32)[..., 0], np.repeat(wide, CELL, axis=0)[:h])
++    return True
++
 +  def close(self) -> None:
 +    if self._texture is not None:
 +      rl.unload_texture(self._texture)
 +      self._texture = None
+diff --git a/openpilot/system/ui/sunnypilot/widgets/pixel_screen_saver.py b/openpilot/system/ui/sunnypilot/widgets/pixel_screen_saver.py
+new file mode 100644
+index 0000000..eb8d16c
+--- /dev/null
++++ b/openpilot/system/ui/sunnypilot/widgets/pixel_screen_saver.py
+@@ -0,0 +1,72 @@
++"""
++Copyright (c) 2021-, sunnypilot, and a number of other contributors.
++
++This file is part of sunnypilot and is licensed under the MIT License.
++See the LICENSE.md file in the root directory for more details.
++
++The screensaver of PixelPilot: its name above your car, which drives about on a black screen and turns around at the edges.
++When to show it, for how long and how it moves is all sunnypilot's own screensaver.
++"""
++from collections.abc import Callable
++
++import raylib_nb as rl
++
++from openpilot.common.params import Params
++from openpilot.common.swaglog import cloudlog
++from openpilot.system.ui.sunnypilot.widgets.pixel_scene import CAR_LENGTH, CELL, PLAIN_WINTER, Paint, PixelScene
++from openpilot.system.ui.sunnypilot.widgets.screen_saver import ScreenSaverSP
++from openpilot.system.ui.sunnypilot.widgets.wordmark import COLUMNS, ROWS, draw_wordmark
++
++LOGO, GAP = 11, 34  # one block of the name, and the room between it and the car
++WIDE, HIGH, ROAD = 140, 34, 20  # the picture of the car with the light of its lamps, in cells
++CAR_X, CAR_TOP = 12, 4  # where the car is in it
++
++
++class PixelScreenSaver(ScreenSaverSP):
++  def __init__(self, params: Params, paint: Callable[[], Paint]):
++    super().__init__(params=params)
++    self._paint = paint
++    self._scene: PixelScene | None = None
++    self._broken = False
++    self._travel = 0.0
++    self.vx, self.vy = 130.0, 70.0
++
++  def _measure(self):
++    if self._broken:
++      super()._measure()
++      return
++    self.logo_width = CAR_LENGTH * CELL
++    self.logo_height = ROWS * LOGO + GAP + (HIGH - CAR_TOP) * CELL
++
++  def hide_event(self):
++    super().hide_event()
++    self._forget()
++
++  def _forget(self):
++    if self._scene is not None:
++      self._scene.close()
++      self._scene = None
++
++  def _render(self, rect: rl.Rectangle):
++    if not self._broken:
++      try:
++        self.set_rect(rect)
++        self._draw()
++        return -1
++      except Exception:  # sunnypilot's own is always there
++        cloudlog.exception("screensaver: back to the stock one after an error")
++        self._broken = True
++        self._forget()
++        self._measure()
++    return super()._render(rect)
++
++  def _draw(self) -> None:
++    if self._scene is None:
++      self._scene = PixelScene(WIDE * CELL, HIGH * CELL, PLAIN_WINTER, ROAD / HIGH, (CAR_X + CAR_LENGTH / 2) / WIDE, self._paint())
++    self._travel += abs(self.vx) * rl.get_frame_time() / CELL
++    rl.clear_background(rl.BLACK)
++    x, y, left = round(self.x), round(self.y), self.vx < 0
++    self._scene.paint_car_only(rl.get_time(), self._travel, left)
++    before = WIDE - CAR_X - CAR_LENGTH if left else CAR_X  # what is in the picture to the left of the car
++    self._scene.show(rl.Rectangle(x - before * CELL, y + ROWS * LOGO + GAP - CAR_TOP * CELL, WIDE * CELL, HIGH * CELL))
++    draw_wordmark(x + (CAR_LENGTH * CELL - COLUMNS * LOGO) // 2, y, LOGO)
 diff --git a/openpilot/system/ui/sunnypilot/widgets/pixels.py b/openpilot/system/ui/sunnypilot/widgets/pixels.py
 new file mode 100644
 index 0000000..a2862b0
@@ -5366,6 +5635,30 @@ index 0000000..a2862b0
 +def block(x: float, y: float, w: float, h: float, tint: rl.Color) -> None:
 +  """A square-cornered block on whole pixels."""
 +  rl.draw_rectangle(round(x), round(y), max(1, round(w)), max(1, round(h)), tint)
+diff --git a/openpilot/system/ui/sunnypilot/widgets/screen_saver.py b/openpilot/system/ui/sunnypilot/widgets/screen_saver.py
+index b9450b5..2c09071 100644
+--- a/openpilot/system/ui/sunnypilot/widgets/screen_saver.py
++++ b/openpilot/system/ui/sunnypilot/widgets/screen_saver.py
+@@ -63,14 +63,16 @@ class ScreenSaverSP(Widget):
+     gui_app.pop_widget()
+     return super()._handle_mouse_release(mouse_pos)
+ 
+-  def _update_state(self):
+-    super()._update_state()
+-
++  def _measure(self):
+     self.font = gui_app.font(FontWeight.AUDIOWIDE)
+     text_size = measure_text_cached(self.font, self.text, self.font_size, 0)
+     self.logo_width = text_size.x
+     self.logo_height = text_size.y
+ 
++  def _update_state(self):
++    super()._update_state()
++    self._measure()
++
+     if self._start_time and time.monotonic() - self._start_time > self._screensaver_timeout:
+       self._dismiss = True
+       self._start_time = None
 diff --git a/openpilot/system/ui/sunnypilot/widgets/wordmark.py b/openpilot/system/ui/sunnypilot/widgets/wordmark.py
 new file mode 100644
 index 0000000..4d6b7d1

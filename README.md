@@ -48,6 +48,11 @@ Pick one of eight colors in **Settings → PixelPilot**. The car changes on ever
 
 ![Picking a color for the car](images/car_color.png)
 
+### A screensaver with your car
+With sunnypilot's screensaver switched on, your car drives across a black screen and turns around at the edges.
+
+![The screensaver](images/screensaver.png)
+
 ### A recap when you park
 Your numbers, the shape of your route, your week, and how smooth the drive was. Tap to skip ahead. It closes by itself when you start the car.
 
@@ -118,7 +123,7 @@ These are information, not warnings. They make no sound, and nothing uses them t
    If that does not work, enter `sebevgeekstudios/pixelpilot`. Both install the same thing.
 4. Put your settings back, and try the screens while parked before you drive.
 
-An orange "This branch is not tested" message when a drive starts is normal. The device shows it for every unofficial branch.
+When a drive starts, the screen says "PixelPilot" where sunnypilot shows an orange "This branch is not tested" message for every unofficial branch. This is still one of those: it is not tested by sunnypilot. All other messages are sunnypilot's own, unchanged.
 
 **To go back to sunnypilot**, uninstall the same way and enter `sunnypilot/staging`.
 

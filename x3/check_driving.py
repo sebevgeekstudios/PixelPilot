@@ -92,6 +92,27 @@ with OpenpilotPrefix():
     print(name, "failed:", view.model_renderer.gap_line.failed, view._hud_renderer.note_pill.failed, "gap", view.model_renderer.gap_line.meter.shown)
     assert not view.model_renderer.gap_line.failed and not view._hud_renderer.note_pill.failed and not n.failed, name
     assert view.model_renderer.gap_line.meter.shown is not None, name
+  # the message at the start of a drive is ours, and every other one is as sunnypilot made it
+  from openpilot.selfdrive.selfdrived.events import EVENTS, ET, EventName, StartupAlert
+  from openpilot.selfdrive.ui.onroad.alert_renderer import get_alert
+  def message(kind, alert):
+    fill(speed=0, d=36, long=False)
+    m = messaging.new_message("selfdriveState"); s = m.selfdriveState
+    s.alertType, s.alertText1, s.alertText2, s.alertSize, s.alertStatus = kind, alert.alert_text_1, alert.alert_text_2, alert.alert_size, alert.alert_status
+    sm.data["selfdriveState"] = m.as_reader().selfdriveState
+    next(it); rl.clear_background(rl.BLACK); view.render(full)
+    if os.getenv("SHOT") and kind == "startupMaster/permanent": np.save(os.environ["SHOT"], np.array(rl.cpu.screen()))
+    a = get_alert(sm); return a.text1, a.text2, a.status
+  stock = EVENTS[EventName.startupMaster][ET.PERMANENT](None, None, None, False, 0, 0)
+  assert "not tested" in stock.alert_text_1, "sunnypilot changed its message: look at ours again"
+  assert message("startupMaster/permanent", stock) == ("PixelPilot", StartupAlert("x").alert_text_2, 0)
+  others = 0
+  for event, kinds in EVENTS.items():
+    for kind, alert in kinds.items():
+      if event != EventName.startupMaster and not callable(alert) and alert.alert_text_1:
+        name = f"{event}/{kind}"; assert message(name, alert) == (alert.alert_text_1, alert.alert_text_2, alert.alert_status), name; others += 1
+        if others > 400: break
+  assert others > 50; print("our start message, and", others, "others as they were")
   # switched off, nothing of it is drawn
   from unittest import mock
   from openpilot.sunnypilot.selfdrive.ui.pixel_options import Option

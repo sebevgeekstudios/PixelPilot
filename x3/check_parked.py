@@ -16,6 +16,11 @@ with OpenpilotPrefix():
   M.OnboardingWindow=lambda: NS(completed=True)
   real=boot_intro.time.monotonic; boot_intro.time=NS(monotonic=lambda: 40.0)
   T=[100.0]; vars(rl)["get_time"]=lambda: T[0]; vars(rl)["get_frame_time"]=lambda: .05
+  present,frames=rl.end_drawing,[0]  # showing the hidden window is slow on a computer. All is drawn, and one in ten is shown
+  def end_drawing():
+    frames[0]+=1
+    if frames[0]%10==0: present()
+  vars(rl)["end_drawing"]=end_drawing
   main=M.MainLayout(); mem=ui_state.drive_memory; mem._path=tempfile.mktemp()
   it=gui_app.render()
   top=lambda: type(gui_app.get_active_widget()).__name__
@@ -23,7 +28,7 @@ with OpenpilotPrefix():
     for _ in range(int(sec*20)): next(it); T[0]+=.05
   assert top()=="BootIntro", top(); run(2); assert top()=="BootIntro"; run(5); assert top()=="WhatsNew", top(); print("boot intro comes and goes, then what is new")
   opt=ui_state.pixel_options; mid=NS(x=1000,y=500)
-  ui_state.ignition=True; run(.1); assert top()=="MainLayout"; assert opt.news_seen==0; ui_state.ignition=False; run(.2); assert top()=="WhatsNew"; print("comes back when you had no time to read it")
+  ui_state.ignition=ui_state.started=True; run(.05); assert top()=="MainLayout"; assert opt.news_seen==0; ui_state.ignition=ui_state.started=False; run(.2); assert top()=="WhatsNew"; print("comes back when you had no time to read it")
   gui_app.get_active_widget()._handle_mouse_release(mid); run(.2); assert top()=="MainLayout" and opt.news_seen>0; print("a tap closes it for good")
   from openpilot.selfdrive.ui.sunnypilot.layouts.parked_screens import show_boot_intro
   boot_intro.time=NS(monotonic=lambda: 4000.0); show_boot_intro(); assert top()=="MainLayout"; print("not after a restart of the interface")
@@ -53,7 +58,7 @@ with OpenpilotPrefix():
   def tap(button):
     b=getattr(h._scene,button); assert b is not None, button; h._handle_mouse_release(NS(x=b.x+b.width/2,y=b.y+b.height/2)); run(.2)
   tap("week_button"); assert top()=="FiveWeeks", top(); run(1); assert top()=="FiveWeeks"; gui_app.get_active_widget()._handle_mouse_release(mid); run(.1); assert top()=="MainLayout"; print("five weeks open and close")
-  tap("drive_button"); r=gui_app.get_active_widget(); assert top()=="DriveRecap" and r._elapsed>=4.6 and r._page==0, top(); run(8); assert top()=="DriveRecap" and r._page>0; ui_state.ignition=True; run(.1); ui_state.ignition=False; run(.1); assert top()=="MainLayout"; print("the last recap opens again, at the numbers")
+  tap("drive_button"); r=gui_app.get_active_widget(); assert top()=="DriveRecap" and r._elapsed>=4.6 and r._page==0, top(); run(8); assert top()=="DriveRecap" and r._page>0; ui_state.started=True; run(.05); ui_state.started=False; run(.1); assert top()=="MainLayout"; print("the last recap opens again, at the numbers")
   from openpilot.selfdrive.ui.widgets.offroad_alerts import AlertData
   h.offroad_alert.sorted_alerts=[AlertData("x","Update failed. Try again.",1,True)]; h.alert_count=1; run(.1); tap("alert_button"); assert h.current_state.name=="ALERTS"
   h._set_state(type(h.current_state).HOME); h.offroad_alert.sorted_alerts=[]; h.alert_count=0; print("a tap on an alert opens it")
@@ -61,6 +66,12 @@ with OpenpilotPrefix():
   from openpilot.selfdrive.ui.sunnypilot.layouts import parked_screens as ps
   from openpilot.selfdrive.ui.sunnypilot.layouts.settings.pixelpilot import PixelPilotLayout
   def press(b): gui_app.get_active_widget()._handle_mouse_release(NS(x=b.x+b.width/2,y=b.y+b.height/2)); run(.1)
+  # the car is on and sunnypilot has not started, as after an install with the car on: what you tap has to stay open until a drive starts
+  ui_state.ignition=True
+  for show,name in ((ps.show_car_color,"CarColor"),(ps.show_birthday,"Birthday"),(ps.show_whats_new,"WhatsNew"),(ps.show_five_weeks,"FiveWeeks"),(ps.show_last_recap,"DriveRecap")):
+    show(); run(1); assert top()==name, f"{name} did not stay open with the car on: {top()}"
+    ui_state.started=True; run(.05); assert top()=="MainLayout", f"{name} stayed open on a drive"; ui_state.started=False
+  ui_state.ignition=False; run(.1); print("what you open stays open with the car on, and closes when a drive starts")
   ps.show_car_color(); run(.2); assert top()=="CarColor"; c=gui_app.get_active_widget()
   for name in list(c.swatches): press(c.swatches[name]); assert opt.car_color==name and top()=="CarColor"
   press(c.done); assert top()=="MainLayout"; print("every car color can be picked")
@@ -77,6 +88,23 @@ with OpenpilotPrefix():
   drive(); run(.3); assert top()=="MainLayout"; assert mem.recent is not None; boot_intro.time=NS(monotonic=lambda: 40.0); show_boot_intro(); assert top()=="MainLayout"; print("every switch switches off")
   for o in Option: opt.set(o,True)
   run(.2); assert h._scene.week_button is not None; print("and on again")
+  # the screensaver, and the pages of a first boot
+  sv=ui_state.screensaver; assert type(sv).__name__=="PixelScreenSaver"; ui_state.screensaver_enabled=True; ui_state.boot_offroad_mode=0
+  sv.x,sv.vx,sides=1300.,130.,set(); device._set_awake(False); run(.1); assert top()=="PixelScreenSaver"
+  for _ in range(8): run(1); sides.add(sv.vx>0); assert not sv._broken and 0<=sv.x<=gui_app.width-sv.logo_width and 0<=sv.y<=gui_app.height-sv.logo_height
+  assert sides=={True,False}; sv.x,sv.vx=60.,-130.; run(2); assert sv.vx>0; sv._handle_mouse_release(mid); run(.1); assert top()=="MainLayout"
+  device._set_awake(False); run(.1)
+  with mock.patch.object(type(sv),"_draw",side_effect=RuntimeError("test")): run(.2)
+  assert sv._broken and top()=="PixelScreenSaver"; run(1); sv._handle_mouse_release(mid); run(.1); assert top()=="MainLayout"; print("the screensaver drives about, and a broken one is the stock one")
+  coming=lambda until: mock.patch.object(boot_intro.BootIntro,"_clock_is_coming",side_effect=lambda: T[0]-t0<until)
+  for until,shown,gone in ((0,5,6),(8,8,9),(99,9.5,10.5)):
+    t0=T[0]
+    with coming(until):
+      gui_app.push_widget(boot_intro.BootIntro()); run(shown); assert top()=="BootIntro",(until,shown); run(gone-shown); assert top()=="MainLayout",(until,gone)
+  print("the boot scene waits for the clock, but not for long")
+  from openpilot.selfdrive.ui.layouts.onboarding import OnboardingWindow, OnboardingState
+  w=OnboardingWindow(); gui_app.push_widget(w); run(.2); assert w._state==OnboardingState.TERMS; w._terms._on_accept(); run(.2); assert w._state==OnboardingState.SUNNYLINK_CONSENT
+  w._sunnylink.consent_page._handle_choice("disable"); run(.2); assert w._state==OnboardingState.ONBOARDING; gui_app.pop_widget(); run(.1); print("the pages of a first boot come up")
   with mock.patch.object(type(h._scene),"draw_background",side_effect=RuntimeError("test")): run(.1)
   assert h._scene is None; run(.2); print("a broken scene leaves the stock home")
 sys.stdout.flush(); os._exit(0)
