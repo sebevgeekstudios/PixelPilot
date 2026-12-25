@@ -54,10 +54,10 @@ index 6c2c9fe..c5cc012 100644
      """Update raw 3D points from model data"""
 diff --git a/openpilot/selfdrive/ui/sunnypilot/layouts/boot_intro.py b/openpilot/selfdrive/ui/sunnypilot/layouts/boot_intro.py
 new file mode 100644
-index 0000000..bdff8dd
+index 0000000..8a0bedd
 --- /dev/null
 +++ b/openpilot/selfdrive/ui/sunnypilot/layouts/boot_intro.py
-@@ -0,0 +1,90 @@
+@@ -0,0 +1,93 @@
 +"""
 +Copyright (c) 2021-, sunnypilot, and a number of other contributors.
 +
@@ -78,12 +78,14 @@ index 0000000..bdff8dd
 +from openpilot.system.ui.lib.text_measure import measure_text_cached
 +from openpilot.system.ui.sunnypilot.widgets.pixel_scene import PixelScene, Season, season_now
 +from openpilot.system.ui.sunnypilot.widgets.pixels import CORAL, GOLD, WHITE, block, color, mix, smooth
++from openpilot.system.ui.sunnypilot.widgets.wordmark import COLUMNS, draw_wordmark
 +from openpilot.system.ui.widgets import Widget
 +
 +JUST_BOOTED = 180.0  # seconds since the device was switched on. Later than this it is only the interface that restarted
 +SECONDS, FILL, FADE = 5.5, 4.4, 0.5
 +SPEED = 34  # cells of the scene per second
 +BLOCKS, BLOCK, STEP = 10, 40, 52  # the charge at the bottom
++LOGO = 16  # one block of the name, twice as large as those of the scene
 +
 +
 +class BootIntro(Widget):
@@ -131,7 +133,8 @@ index 0000000..bdff8dd
 +    self._scene.paint(a + (b - a) * smooth(t / FILL), t, SPEED * t, lamps=smooth((t - 0.3) / 0.4))
 +    self._scene.show(rect)
 +
-+    for words, weight, size, y in (("sunnypilot", FontWeight.AUDIOWIDE, 84, 0.10), (self._season.words, FontWeight.SEMI_BOLD, 64, 0.215)):
++    draw_wordmark(rect.x + (rect.width - COLUMNS * LOGO) / 2, rect.y + 80, LOGO, shadow=LOGO // 2)
++    for words, weight, size, y in (("based on sunnypilot", FontWeight.MEDIUM, 40, 0.20), (self._season.words, FontWeight.SEMI_BOLD, 64, 0.26)):
 +      if words:
 +        width = measure_text_cached(gui_app.font(weight), words, size).x
 +        for off, tint in ((5, color((0, 0, 0), 0.35)), (0, color(WHITE))):
@@ -701,10 +704,10 @@ index 0000000..c685faf
 +    marks = [k * last / columns for k in range(columns) if hard[k]]
 +    return smooth((count - marks[0] / last) / 0.08) if marks else count
 diff --git a/openpilot/selfdrive/ui/sunnypilot/layouts/home.py b/openpilot/selfdrive/ui/sunnypilot/layouts/home.py
-index 44fc669..3c4541b 100644
+index 44fc669..3ecd941 100644
 --- a/openpilot/selfdrive/ui/sunnypilot/layouts/home.py
 +++ b/openpilot/selfdrive/ui/sunnypilot/layouts/home.py
-@@ -5,7 +5,10 @@ This file is part of sunnypilot and is licensed under the MIT License.
+@@ -5,17 +5,53 @@ This file is part of sunnypilot and is licensed under the MIT License.
  See the LICENSE.md file in the root directory for more details.
  """
  import raylib_nb as rl
@@ -715,7 +718,14 @@ index 44fc669..3c4541b 100644
  from openpilot.system.ui.lib.application import gui_app, FontWeight, TextAlignment
  from openpilot.system.ui.lib.text_measure import measure_text_cached
  from openpilot.system.ui.lib.multilang import tr, trn
-@@ -16,6 +19,37 @@ BRAND_DESC_SPACING = 12
++from openpilot.system.ui.sunnypilot.widgets.wordmark import COLUMNS, ROWS, draw_wordmark
+ from openpilot.system.ui.widgets.label import gui_label
+ 
+-BRAND_FONT_SIZE = 48
+-BRAND_DESC_SPACING = 12
++BRAND_FONT_SIZE = 40
++BRAND_DESC_SPACING = 28
++BRAND_BLOCK = 6  # one block of the name
  
  
  class HomeLayoutSP(HomeLayout):
@@ -753,6 +763,37 @@ index 44fc669..3c4541b 100644
    def _render_header(self):
      font = gui_app.font(FontWeight.MEDIUM)
  
+@@ -51,18 +87,15 @@ class HomeLayoutSP(HomeLayout):
+     version_right = self.header_rect.x + self.header_rect.width
+     version_left = version_right - version_text_width
+ 
+-    brand = "sunnypilot"
+-    description = self.params.get("UpdaterCurrentDescription") or ""
+-
+-    desc_width = 0
+-    if description:
+-      desc_size = measure_text_cached(gui_app.font(FontWeight.NORMAL), description, BRAND_FONT_SIZE)
+-      desc_width = desc_size.x
+-      desc_rect = rl.Rectangle(version_right - desc_width, self.header_rect.y, desc_width, self.header_rect.height)
+-      gui_label(desc_rect, description, BRAND_FONT_SIZE, rl.WHITE, alignment=TextAlignment.RIGHT)
+-
+-    brand_size = measure_text_cached(gui_app.font(FontWeight.AUDIOWIDE), brand, BRAND_FONT_SIZE)
+-    spacing = BRAND_DESC_SPACING if description else 0
+-    brand_x = version_right - desc_width - spacing - brand_size.x
+-    brand_rect = rl.Rectangle(max(version_left, brand_x), self.header_rect.y, brand_size.x, self.header_rect.height)
+-    gui_label(brand_rect, brand, BRAND_FONT_SIZE, rl.WHITE, font_weight=FontWeight.AUDIOWIDE)
++    # what it is based on, with the version of that. The branch and the commit are in the software settings
++    version = (self.params.get("UpdaterCurrentDescription") or "").split(" / ")[0]
++    description = f"based on sunnypilot {version}".strip()
++    font = gui_app.font(FontWeight.NORMAL)
++    brand_width = COLUMNS * BRAND_BLOCK
++    room = version_text_width - brand_width - BRAND_DESC_SPACING
++    size = next((size for size in (BRAND_FONT_SIZE, 34) if measure_text_cached(font, description, size).x <= room), 28)
++    desc_width = min(measure_text_cached(font, description, size).x, room)
++    gui_label(rl.Rectangle(version_right - desc_width, self.header_rect.y, desc_width, self.header_rect.height), description, size, rl.WHITE,
++              alignment=TextAlignment.RIGHT)
++    draw_wordmark(max(version_left, version_right - desc_width - BRAND_DESC_SPACING - brand_width),
++                  self.header_rect.y + (self.header_rect.height - ROWS * BRAND_BLOCK) / 2, BRAND_BLOCK)
 diff --git a/openpilot/selfdrive/ui/sunnypilot/layouts/home_scene.py b/openpilot/selfdrive/ui/sunnypilot/layouts/home_scene.py
 new file mode 100644
 index 0000000..1cf65f5
@@ -1984,7 +2025,7 @@ index 0000000..1acafa2
 +    assert self.meter.line == 0 and self.meter.number == 0 and self.meter.gap is None
 diff --git a/openpilot/selfdrive/ui/sunnypilot/tests/test_pixel_scene.py b/openpilot/selfdrive/ui/sunnypilot/tests/test_pixel_scene.py
 new file mode 100644
-index 0000000..083fdff
+index 0000000..72ff76d
 --- /dev/null
 +++ b/openpilot/selfdrive/ui/sunnypilot/tests/test_pixel_scene.py
 @@ -0,0 +1,69 @@
@@ -2044,7 +2085,7 @@ index 0000000..083fdff
 +    scene = p.PixelScene(2160, 1080, p.PLAIN_WINTER)
 +
 +    def lit(phase):
-+      return int((scene.paint(p.NIGHT_HOUR, 0, 0, phase=phase)[4:30, 190:220] == (236, 238, 248)).all(axis=-1).sum())
++      return int((scene.paint(p.NIGHT_HOUR, 0, 0, phase=phase)[14:44, 190:220] == (236, 238, 248)).all(axis=-1).sum())
 +    self.assertLess(lit(0.02), 12)
 +    self.assertGreater(lit(0.5), 130)
 +    self.assertAlmostEqual(lit(0.25), lit(0.5) / 2, delta=14)
@@ -2393,6 +2434,44 @@ index 0000000..04a8005
 +  def test_slow_from_the_start_is_not_traffic(self):
 +    self.drive(900, 6)
 +    assert self.watch.seconds is None
+diff --git a/openpilot/selfdrive/ui/sunnypilot/tests/test_wordmark.py b/openpilot/selfdrive/ui/sunnypilot/tests/test_wordmark.py
+new file mode 100644
+index 0000000..e0946cc
+--- /dev/null
++++ b/openpilot/selfdrive/ui/sunnypilot/tests/test_wordmark.py
+@@ -0,0 +1,32 @@
++"""
++Copyright (c) 2021-, sunnypilot, and a number of other contributors.
++
++This file is part of sunnypilot and is licensed under the MIT License.
++See the LICENSE.md file in the root directory for more details.
++"""
++import unittest
++
++from openpilot.system.ui.sunnypilot.widgets import wordmark as w
++
++
++class TestWordmark(unittest.TestCase):
++  def test_letters_are_even(self):
++    for letter in w.FIRST + w.SECOND:
++      cells = w.LETTERS[letter]
++      self.assertEqual(len(cells), w.ROWS, letter)
++      self.assertEqual(len({len(line) for line in cells}), 1, letter)
++      self.assertLessEqual(set("".join(cells)), {"#", "."}, letter)
++
++  def test_size(self):
++    columns, rows, _ = zip(*w.BLOCKS, strict=True)
++    self.assertEqual((min(columns), max(columns)), (0, w.COLUMNS - 1))
++    self.assertEqual((min(rows), max(rows)), (0, w.ROWS - 1))
++    self.assertEqual(len(set(zip(columns, rows, strict=True))), len(w.BLOCKS))
++
++  def test_words_do_not_mix(self):
++    self.assertLess(max(c for c, _, first in w.BLOCKS if first), w.FIRST_WIDTH)
++    self.assertGreater(min(c for c, _, first in w.BLOCKS if not first), w.FIRST_WIDTH)
++
++
++if __name__ == "__main__":
++  unittest.main()
 diff --git a/openpilot/selfdrive/ui/sunnypilot/ui_state.py b/openpilot/selfdrive/ui/sunnypilot/ui_state.py
 index 2fe4147..061d182 100644
 --- a/openpilot/selfdrive/ui/sunnypilot/ui_state.py
@@ -3518,7 +3597,7 @@ index 0000000..ec6e14d
 +    rl.rl_pop_matrix()
 diff --git a/openpilot/system/ui/sunnypilot/widgets/pixel_scene.py b/openpilot/system/ui/sunnypilot/widgets/pixel_scene.py
 new file mode 100644
-index 0000000..d795320
+index 0000000..460dc09
 --- /dev/null
 +++ b/openpilot/system/ui/sunnypilot/widgets/pixel_scene.py
 @@ -0,0 +1,458 @@
@@ -3707,7 +3786,7 @@ index 0000000..d795320
 +  def _draw_moon(self, sky: Sky, phase: float) -> None:
 +    if sky.stars < 0.5 or self.season.extra == "spooky":  # Halloween has a moon of its own
 +      return
-+    x, y, r = self.w * 0.76, self.h * 0.13, 7
++    x, y, r = self.w * 0.76, self.h * 0.21, 7
 +    across, down = (self._x - x) / r, (self._y - y) / r
 +    disc = across ** 2 + down ** 2 < 1
 +    edge = np.sqrt(np.clip(1 - down ** 2, 0, 1)) * math.cos(2 * math.pi * phase)
@@ -4027,3 +4106,54 @@ index 0000000..a2862b0
 +def block(x: float, y: float, w: float, h: float, tint: rl.Color) -> None:
 +  """A square-cornered block on whole pixels."""
 +  rl.draw_rectangle(round(x), round(y), max(1, round(w)), max(1, round(h)), tint)
+diff --git a/openpilot/system/ui/sunnypilot/widgets/wordmark.py b/openpilot/system/ui/sunnypilot/widgets/wordmark.py
+new file mode 100644
+index 0000000..4d6b7d1
+--- /dev/null
++++ b/openpilot/system/ui/sunnypilot/widgets/wordmark.py
+@@ -0,0 +1,45 @@
++"""
++Copyright (c) 2021-, sunnypilot, and a number of other contributors.
++
++This file is part of sunnypilot and is licensed under the MIT License.
++See the LICENSE.md file in the root directory for more details.
++
++The PixelPilot name in square blocks.
++"""
++from openpilot.system.ui.sunnypilot.widgets.pixels import CORAL, GOLD, WHITE, block, color, mix
++
++LETTERS = {
++  "P": ("####.", "#...#", "#...#", "####.", "#....", "#....", "#...."),
++  "i": ("#", ".", "#", "#", "#", "#", "#"),
++  "x": (".....", ".....", "#...#", ".#.#.", "..#..", ".#.#.", "#...#"),
++  "e": (".....", ".....", ".###.", "#...#", "#####", "#....", ".####"),
++  "l": ("#",) * 7,
++  "o": (".....", ".....", ".###.", "#...#", "#...#", "#...#", ".###."),
++  "t": (".#..", ".#..", "####", ".#..", ".#..", ".#..", "..##"),
++}
++FIRST, SECOND = "Pixel", "Pilot"  # in color, and in white
++ROWS = 7
++
++
++def layout() -> tuple[list[tuple[int, int, bool]], int, int]:
++  """Every block as column, row and whether it is in the first word. Then how wide the first word and all of it are."""
++  blocks, x, first_width = [], 0, 0
++  for i, letter in enumerate(FIRST + SECOND):
++    if i == len(FIRST):
++      first_width = x - 1
++    cells = LETTERS[letter]
++    blocks += [(x + column, row, i < len(FIRST)) for row, line in enumerate(cells) for column, cell in enumerate(line) if cell == "#"]
++    x += len(cells[0]) + 1
++  return blocks, first_width, x - 1
++
++
++BLOCKS, FIRST_WIDTH, COLUMNS = layout()
++
++
++def draw_wordmark(x: float, y: float, size: int, alpha: float = 1.0, shadow: int = 0) -> None:
++  """x and y are its top left corner, size is that of one block. It is COLUMNS wide and ROWS high."""
++  if shadow:
++    for column, row, _ in BLOCKS:
++      block(x + column * size + shadow, y + row * size + shadow, size, size, color((0, 0, 0), 0.4 * alpha))
++  for column, row, first in BLOCKS:
++    block(x + column * size, y + row * size, size, size, color(mix(CORAL, GOLD, column / FIRST_WIDTH) if first else WHITE, alpha))
