@@ -99,8 +99,9 @@ These are information, not warnings. They make no sound, and nothing uses them t
 2. Go to **Settings → Software → Uninstall** and confirm.
 3. Go through setup, choose **Custom Software**, and enter:
    ```
-   sebevgeekstudios/pixelpilot
+   evgs.xyz/pixelpilot
    ```
+   If that does not work, enter `sebevgeekstudios/pixelpilot`. Both install the same thing.
 4. Put your settings back, and try the screens while parked before you drive.
 
 An orange "This branch is not tested" message when a drive starts is normal. The device shows it for every unofficial branch.
@@ -115,6 +116,7 @@ Once a day, a job looks for a new sunnypilot `staging`. It adds these screens, r
 
 - Daily totals for five weeks, your bests, and the numbers and speed graph of your last drive are kept in a small file on the device. It has no locations or times of day, and PixelPilot does not upload it. Your switches are in a second small file.
 - The route is held in memory, only to draw it after the drive, and is not saved by PixelPilot.
+- `evgs.xyz` is a short link run through short.io. When you install with it, the 3X's setup screen sends its serial number along with the request, as it does for any address. Use the longer address to skip the short link.
 - sunnypilot's own logging and uploads work as they always do, and can include your location. Its settings control that.
 
 ## Credits
