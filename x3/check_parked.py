@@ -34,7 +34,7 @@ with OpenpilotPrefix():
     valid=dict.fromkeys(sm.data,False); recv_time=sm.recv_time; logMonoTime=sm.logMonoTime
   now=real()
   def drive():
-    st=NS(sm=LiveSM(),started=True,ignition=True,params=ui_state.params,status=NS(value="engaged"),received_since_started=lambda _:True)
+    st=NS(sm=LiveSM(),started=True,ignition=True,params=ui_state.params,is_metric=False,status=NS(value="engaged"),received_since_started=lambda _:True)
     for i in range(601): mem.update(st, now-601+i)
     st.started=st.ignition=False; mem.update(st, now); assert not mem.failed
   drive(); main._current_mode=M.MainState.SETTINGS; run(.2); assert top()=="MainLayout"; main._current_mode=M.MainState.HOME; print("not over settings")
@@ -58,6 +58,19 @@ with OpenpilotPrefix():
   h.offroad_alert.sorted_alerts=[AlertData("x","Update failed. Try again.",1,True)]; h.alert_count=1; run(.1); tap("alert_button"); assert h.current_state.name=="ALERTS"
   h._set_state(type(h.current_state).HOME); h.offroad_alert.sorted_alerts=[]; h.alert_count=0; print("a tap on an alert opens it")
   from openpilot.selfdrive.ui.sunnypilot.layouts.settings.settings import PanelType
+  from openpilot.selfdrive.ui.sunnypilot.layouts import parked_screens as ps
+  from openpilot.selfdrive.ui.sunnypilot.layouts.settings.pixelpilot import PixelPilotLayout
+  def press(b): gui_app.get_active_widget()._handle_mouse_release(NS(x=b.x+b.width/2,y=b.y+b.height/2)); run(.1)
+  ps.show_car_color(); run(.2); assert top()=="CarColor"; c=gui_app.get_active_widget()
+  for name in list(c.swatches): press(c.swatches[name]); assert opt.car_color==name and top()=="CarColor"
+  press(c.done); assert top()=="MainLayout"; print("every car color can be picked")
+  ps.show_birthday(); run(.2); b=gui_app.get_active_widget(); assert top()=="Birthday"; press(b.buttons["month-"]); press(b.buttons["day-"]); press(b.buttons["save"]); assert opt.birthday==(12,31) and top()=="MainLayout"
+  ps.show_birthday(); run(.2); b=gui_app.get_active_widget(); press(b.buttons["remove"]); assert opt.birthday is None and top()=="MainLayout"; print("a birthday can be given and taken back")
+  from openpilot.system.ui.widgets import DialogResult
+  assert mem.last is not None and os.path.exists(mem._path)
+  PixelPilotLayout._ask_to_clear(); run(.1); assert top()=="ConfirmDialog"; gui_app.get_active_widget()._cancel_button_callback(); run(.1); assert mem.last is not None and os.path.exists(mem._path)
+  PixelPilotLayout._ask_to_clear(); run(.1); gui_app.get_active_widget()._confirm_button_callback(); run(.2); assert top()=="MainLayout" and mem.last is None and not os.path.exists(mem._path) and ps._route is None and h._scene.week_button is None; print("drive data is erased only after you confirm")
+  mem.log.total=(99*1609.344,0.0); drive(); run(.2); assert top()=="DriveRecap" and mem.recent[1].milestone.number==100; run(12); assert top()=="DriveRecap" and gui_app.get_active_widget()._page>0; ui_state.ignition=True; run(.1); ui_state.ignition=False; run(.1); print("a milestone comes up in the recap")
   st=main._layouts[M.MainState.SETTINGS]; st.set_current_panel(PanelType.PIXELPILOT); main._set_current_layout(M.MainState.SETTINGS); run(.3)
   for o in Option: st._panels[PanelType.PIXELPILOT].instance._switches[o].action_item.toggle._handle_mouse_release(mid); assert not opt.on(o), o
   run(.2); main._set_current_layout(M.MainState.HOME); run(.2); assert h._scene.week_button is None and top()=="MainLayout"

@@ -31,13 +31,22 @@ Five seasonal scenes:
 | **Winter · Jan 3 to Mar 19** | |
 | ![Winter](images/boot_plain_winter.png) | |
 
-And three for holidays:
+And seven for special days:
 
 | Fourth of July · Jul 4 | Halloween · Oct 25 to Nov 1 |
 |:---:|:---:|
 | ![Fourth of July](images/boot_fourth_of_july.png) | ![Halloween](images/boot_halloween.png) |
-| **New Year · Dec 31 to Jan 2** | |
-| ![New Year](images/boot_new_year.png) | |
+| **Thanksgiving · fourth Thursday of November** | **New Year · Dec 31 to Jan 2** |
+| ![Thanksgiving](images/boot_thanksgiving.png) | ![New Year](images/boot_new_year.png) |
+| **Valentine's Day · Feb 14** | **St. Patrick's Day · Mar 17** |
+| ![Valentine's Day](images/boot_valentines_day.png) | ![St. Patrick's Day](images/boot_st_patricks_day.png) |
+| **Your birthday · if you add it** | |
+| ![Your birthday](images/boot_birthday.png) | |
+
+### Your car's color
+Pick one of eight colors in **Settings → PixelPilot**. The car changes on every screen.
+
+![Picking a color for the car](images/car_color.png)
 
 ### A recap when you park
 Your numbers, the shape of your route, your week, and how smooth the drive was. Tap to skip ahead. It closes by itself when you start the car.
@@ -53,6 +62,11 @@ Your numbers, the shape of your route, your week, and how smooth the drive was. 
 The route page draws the way you went from GPS, with a start, an end and a scale. It is not a street map: it has no street names, and it is turned to fit the screen, so north is not always up.
 
 Tap **Last drive** on the home screen to see it again. The route stays until your next drive or a restart; the numbers stay after a restart too.
+
+### Milestones
+The recap celebrates round numbers: 100, 250, 500 and 1,000 miles and on from there, both for how far you have driven with PixelPilot and for how much of that it steered. It counts kilometers if your device is set to metric.
+
+![A thousand miles with PixelPilot](images/milestone.png)
 
 ### Your last five weeks
 Tap **This week** on the home screen for a square for every day, brighter the further you drove.
@@ -75,8 +89,8 @@ The home screen says "Update failed" or "Device overheated" instead of only coun
 
 These are information, not warnings. They make no sound, and nothing uses them to drive.
 
-### Switch off what you don't want
-**Settings → PixelPilot** has a switch for the home screen, boot scene, recap, following gap, slowdown notes and traffic timer. After an update with something new, a short card tells you what changed. You can open it again from there.
+### Make it yours
+**Settings → PixelPilot** is where you pick the car's color, add your birthday and erase your drive data. It also has a switch for the home screen, boot scene, recap, following gap, slowdown notes and traffic timer. After an update with something new, a short card tells you what changed. You can open it again from there.
 
 ![The PixelPilot settings](images/settings.png)
 
@@ -88,7 +102,7 @@ These are information, not warnings. They make no sound, and nothing uses them t
 |---|---|
 | **comma 3X** | Yes, this is what it is made for |
 | **comma 3, comma four** | Not supported |
-| **Car** | Any car that sunnypilot's `staging` supports. The pixel car is always an Ioniq 5 |
+| **Car** | Any car that sunnypilot's `staging` supports. The pixel car is always an Ioniq 5, in the color you pick |
 
 ## Install
 
@@ -114,7 +128,8 @@ Once a day, a job looks for a new sunnypilot `staging`. It adds these screens, r
 
 ## Your data
 
-- Daily totals for five weeks, your bests, and the numbers and speed graph of your last drive are kept in a small file on the device. It has no locations or times of day, and PixelPilot does not upload it. Your switches are in a second small file.
+- Daily totals for five weeks, your all-time distance, your bests, and the numbers and speed graph of your last drive are kept in a small file on the device. It has no locations or times of day, and PixelPilot does not upload it. Your switches, car color and birthday (month and day, if you add it) are in a second small file.
+- **Clear Drive Data** in **Settings → PixelPilot** erases the totals, bests, milestones and last recap. It cannot be undone. It keeps your switches, color and birthday, and it does not touch sunnypilot's own recordings or anything already uploaded.
 - The route is held in memory, only to draw it after the drive, and is not saved by PixelPilot.
 - `evgs.xyz` is a short link run through short.io. When you install with it, the 3X's setup screen sends its serial number along with the request, as it does for any address. Use the longer address to skip the short link.
 - sunnypilot's own logging and uploads work as they always do, and can include your location. Its settings control that.
