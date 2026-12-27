@@ -54,7 +54,7 @@ With sunnypilot's screensaver switched on, your car drives across a black screen
 ![The screensaver](images/screensaver.png)
 
 ### A recap when you park
-Your numbers, the shape of your route, your week, and how smooth the drive was. Tap to skip ahead. It closes by itself after the last page, or when you start the car.
+Your numbers, the shape of your route, today's trip, your week, and how smooth the drive was. Tap to skip ahead. It closes by itself after the last page, or when you start the car.
 
 It also comes up after 30 seconds in park with the car on, with the drive so far. Then you are on the home screen until you leave park, which brings the camera right back. So does a message from sunnypilot. If you switch the car off without driving on, it does not come up again.
 
@@ -63,8 +63,8 @@ It also comes up after 30 seconds in park with the car on, with the drive so far
 | ![The car comes to a stop](images/recap_sunset.png) | ![Miles, minutes and top speed](images/recap_1b.png) |
 | **Your route** | **Your week** |
 | ![The route, from start to end, with a scale](images/recap_2.png) | ![The week](images/recap_3.png) |
-| **How smooth it was** | |
-| ![Smoothness](images/recap_4.png) | |
+| **How smooth it was** | **Today's trip, on a day with several stops** |
+| ![Smoothness](images/recap_4.png) | ![Each drive of the day and the total](images/recap_trip.png) |
 
 The route page draws the way you went from GPS, with a start, an end and a scale. It is not a street map: it has no street names, and it is turned to fit the screen, so north is not always up.
 
@@ -79,6 +79,13 @@ To see the camera while you are still in park, tap the round button at the botto
 The recap celebrates round numbers: 100, 250, 500 and 1,000 miles and on from there, both for how far you have driven with PixelPilot and for how much of that it steered. It counts kilometers if your device is set to metric.
 
 ![A thousand miles with PixelPilot](images/milestone.png)
+
+### Your trips
+On a day with at least two stops, or one stop and more than 62 miles (100 km), PixelPilot puts all your drives together: how far, how long, how many stops, and how much of it was steered for you. It is a page in the recap, and it takes the place of your bests on the home screen until the next day. Tap **Today's trip** there to see each drive.
+
+A stop is where you switched the car off. Waiting in park with the car on is not one, but the recap in park counts the drive so far.
+
+![Today's trip: four drives along a road, and what they add up to](images/trip.png)
 
 ### Your last five weeks
 Tap **This week** on the home screen for a square for every day, brighter the further you drove.
@@ -142,7 +149,7 @@ When an update is downloaded but not ready to install, **Settings → Software**
 
 ## Your data
 
-- Daily totals for five weeks, your all-time distance, your bests, and the numbers and speed graph of your last drive are kept in a small file on the device. It has no locations or times of day, and PixelPilot does not upload it. Your switches, car color and birthday (month and day, if you add it) are in a second small file.
+- Daily totals for five weeks, your all-time distance, your bests, the distance and length of each drive on the last day you drove, and the numbers and speed graph of your last drive are kept in a small file on the device. It has no locations or times of day, and PixelPilot does not upload it. Your switches, car color and birthday (month and day, if you add it) are in a second small file.
 - **Clear Drive Data** in **Settings → PixelPilot** erases the totals, bests, milestones and last recap. It cannot be undone. It keeps your switches, color and birthday, and it does not touch sunnypilot's own recordings or anything already uploaded.
 - The route is held in memory, only to draw it after the drive, and is not saved by PixelPilot.
 - `evgs.xyz` is a short link run through short.io. When you install with it, the 3X's setup screen sends its serial number along with the request, as it does for any address. Use the longer address to skip the short link.

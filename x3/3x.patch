@@ -634,10 +634,10 @@ index 0000000..8c3373f
 +      block(0, i * self.square + 14, width, 1, tint)
 diff --git a/openpilot/selfdrive/ui/sunnypilot/layouts/drive_recap.py b/openpilot/selfdrive/ui/sunnypilot/layouts/drive_recap.py
 new file mode 100644
-index 0000000..8a61e7d
+index 0000000..9dedbf5
 --- /dev/null
 +++ b/openpilot/selfdrive/ui/sunnypilot/layouts/drive_recap.py
-@@ -0,0 +1,417 @@
+@@ -0,0 +1,448 @@
 +"""
 +Copyright (c) 2021-, sunnypilot, and a number of other contributors.
 +
@@ -645,7 +645,7 @@ index 0000000..8a61e7d
 +See the LICENSE.md file in the root directory for more details.
 +
 +The recap after a drive on the comma 3X: the little car comes to a stop while it gets dark, then come the numbers, the line
-+of the drive, your week and how smooth it was, all in square blocks. It is laid out on a small canvas and drawn enlarged
++of the drive, the trip it is part of, your week and how smooth it was, all in square blocks. It is laid out on a small canvas and drawn enlarged
 +(see big_canvas.py). A tap goes on to the next page, and starting the car closes it. After the last page it closes by itself.
 +Opened again from the home screen, it begins with the numbers. In park with the car on, it stays until you leave park.
 +"""
@@ -657,9 +657,10 @@ index 0000000..8a61e7d
 +from openpilot.common.constants import CV
 +from openpilot.common.swaglog import cloudlog
 +from openpilot.selfdrive.ui.sunnypilot.layouts import drive_art
++from openpilot.selfdrive.ui.sunnypilot.layouts.home_scene import duration_text, stops_text, trip_title
 +from openpilot.selfdrive.ui.sunnypilot.layouts.look import car_paint, season_now
 +from openpilot.selfdrive.ui.ui_state import device, ui_state
-+from openpilot.sunnypilot.selfdrive.ui.drive_log import Best, Record, Saved, Week
++from openpilot.sunnypilot.selfdrive.ui.drive_log import Best, Record, Saved, Trip, Week
 +from openpilot.sunnypilot.selfdrive.ui.drive_tracker import HARD_BRAKE, SHORTEST_SCORED, Drive
 +from openpilot.sunnypilot.selfdrive.ui.milestones import Kind, Milestone
 +from openpilot.system.ui.lib.application import gui_app, FontWeight, MousePos
@@ -689,6 +690,7 @@ index 0000000..8a61e7d
 +BAR_BLOCKS = 41
 +VEIL = NIGHT
 +STAR = ("...#...", "...#...", "#######", ".#####.", "..###..", ".##.##.", ".#...#.")
++TRIP_ROWS = 6  # drives of a trip that fit under each other
 +WEEKDAYS = tr_noop("MTWTFSS")  # one letter for each day, Monday first
 +
 +
@@ -777,6 +779,9 @@ index 0000000..8a61e7d
 +    if self._art.ready_to_show:
 +      self._art_page = len(self._pages)
 +      self._pages.append(self._render_art)
++    if saved.trip is not None:
++      title = trip_title(saved.trip, ui_state.drive_memory.day(ui_state.params))
++      self._pages.append(lambda rect, t: self._render_trip(rect, t, saved.trip, title))
 +    if saved.week is not None:
 +      self._pages.append(lambda rect, t: self._render_week(rect, t, saved.week))
 +    if drive.moving >= 60 * SHORTEST_SCORED:
@@ -985,6 +990,32 @@ index 0000000..8a61e7d
 +    self._text(words.format(unit=unit), middle, 172, 32, FontWeight.SEMI_BOLD, there, align=0.5)
 +    self._text(tr("Next stop: {n}").format(n=f"{milestone.next:,}"), middle, 217, 23, FontWeight.MEDIUM, 0.6 * smooth((t - 1.5) / 0.5), align=0.5)
 +
++  def _render_trip(self, rect: rl.Rectangle, t: float, trip: Trip, title: str):
++    """The drives of the day, one under the other. The last one is the one you just did."""
++    count = smooth(t / 1.2)
++    self._text(title, LEFT, 12, 38, FontWeight.SEMI_BOLD, 1.0)
++    before = trip.distance - trip.legs[-1].distance
++    total, unit = distance_text(before + trip.legs[-1].distance * count, self._is_metric)
++    size = self._fit(distance_text(trip.distance, self._is_metric)[0], (76, 66, 56), FontWeight.DISPLAY, 240)
++    self._text(total, LEFT, 60 + (76 - size) * 0.8, size, FontWeight.DISPLAY, 1.0)
++    self._text(unit, LEFT + 2, 134, 26, FontWeight.MEDIUM, 0.6)
++    words = f"{stops_text(trip.stops)}, {duration_text(trip.duration)}"
++    self._text(words, LEFT + 2, 172, self._fit(words, (26, 22, 18), FontWeight.MEDIUM, 240), FontWeight.MEDIUM, 0.92)
++    self._text(tr("{n}% steered for you").format(n=round(100 * trip.steered_share)), LEFT + 2, 202, 24, FontWeight.MEDIUM, 0.6)
++
++    legs, left, blocks, step = trip.legs[-TRIP_ROWS:], 316, 14, 10
++    top = 66 + (TRIP_ROWS - len(legs)) * 14
++    most = max(*(leg.distance for leg in legs), 1)
++    for i, leg in enumerate(legs):
++      y, last = top + i * 28, i == len(legs) - 1
++      bright = 1.0 if last else 0.55
++      self._text(str(len(trip.legs) - len(legs) + i + 1), left - 12, y - 4, 20, FontWeight.MEDIUM, bright, align=1.0)
++      lit = max(1, round(blocks * leg.distance / most * (count if last else 1.0)))
++      for k in range(blocks):
++        tint = color(mix(CORAL, GOLD, k / blocks) if last else WHITE, bright) if k < lit else color(WHITE, 0.07)
++        block(left + k * step, y, step - 2, 14, tint)
++      self._text(distance_text(leg.distance, self._is_metric)[0], rect.width - LEFT, y - 4, 20, FontWeight.SEMI_BOLD, bright, align=1.0)
++
 +  def _render_week(self, rect: rl.Rectangle, t: float, week: Week):
 +    count = smooth(t / 1.2)
 +    self._text(tr("This week"), LEFT, 12, 38, FontWeight.SEMI_BOLD, 1.0)
@@ -1146,10 +1177,10 @@ index 0000000..9b0bbec
 +    self._text(str(date.day), x + 12, y + 8, 30, FontWeight.MEDIUM, 0.75, ink)
 +    self._text(distance_text(day.distance, self._metric).split()[0], x + CELL / 2, y + 54, 44, FontWeight.SEMI_BOLD, 1.0, ink, align=0.5)
 diff --git a/openpilot/selfdrive/ui/sunnypilot/layouts/home.py b/openpilot/selfdrive/ui/sunnypilot/layouts/home.py
-index 44fc669..af6a037 100644
+index 44fc669..2dca94a 100644
 --- a/openpilot/selfdrive/ui/sunnypilot/layouts/home.py
 +++ b/openpilot/selfdrive/ui/sunnypilot/layouts/home.py
-@@ -5,17 +5,73 @@ This file is part of sunnypilot and is licensed under the MIT License.
+@@ -5,17 +5,74 @@ This file is part of sunnypilot and is licensed under the MIT License.
  See the LICENSE.md file in the root directory for more details.
  """
  import raylib_nb as rl
@@ -1157,7 +1188,7 @@ index 44fc669..af6a037 100644
  from openpilot.selfdrive.ui.layouts.home import HomeLayout, HomeLayoutState, HEAD_BUTTON_FONT_SIZE, SPACING
 -from openpilot.system.ui.lib.application import gui_app, FontWeight, TextAlignment
 +from openpilot.selfdrive.ui.sunnypilot.layouts.home_scene import HomeScene
-+from openpilot.selfdrive.ui.sunnypilot.layouts.parked_screens import show_five_weeks, show_last_recap
++from openpilot.selfdrive.ui.sunnypilot.layouts.parked_screens import show_five_weeks, show_last_recap, show_trip
 +from openpilot.selfdrive.ui.ui_state import ui_state
 +from openpilot.sunnypilot.selfdrive.ui.pixel_options import Option
 +from openpilot.system.ui.lib.application import gui_app, FontWeight, MousePos, TextAlignment
@@ -1192,7 +1223,8 @@ index 44fc669..af6a037 100644
 +      return
 +    point = rl.Vector2(mouse_pos.x, mouse_pos.y)
 +    for button, action in ((self._scene.alert_button, lambda: self._set_state(HomeLayoutState.ALERTS)),
-+                           (self._scene.week_button, show_five_weeks), (self._scene.drive_button, show_last_recap)):
++                           (self._scene.week_button, show_five_weeks), (self._scene.drive_button, show_last_recap),
++                           (self._scene.trip_button, show_trip)):
 +      if button is not None and rl.check_collision_point_rec(point, button):
 +        action()
 +        return
@@ -1226,7 +1258,7 @@ index 44fc669..af6a037 100644
    def _render_header(self):
      font = gui_app.font(FontWeight.MEDIUM)
  
-@@ -51,18 +107,15 @@ class HomeLayoutSP(HomeLayout):
+@@ -51,18 +108,15 @@ class HomeLayoutSP(HomeLayout):
      version_right = self.header_rect.x + self.header_rect.width
      version_left = version_right - version_text_width
  
@@ -1259,10 +1291,10 @@ index 44fc669..af6a037 100644
 +                  self.header_rect.y + (self.header_rect.height - ROWS * BRAND_BLOCK) / 2, BRAND_BLOCK)
 diff --git a/openpilot/selfdrive/ui/sunnypilot/layouts/home_scene.py b/openpilot/selfdrive/ui/sunnypilot/layouts/home_scene.py
 new file mode 100644
-index 0000000..c0a8e9f
+index 0000000..0e481c3
 --- /dev/null
 +++ b/openpilot/selfdrive/ui/sunnypilot/layouts/home_scene.py
-@@ -0,0 +1,267 @@
+@@ -0,0 +1,286 @@
 +"""
 +Copyright (c) 2021-, sunnypilot, and a number of other contributors.
 +
@@ -1270,7 +1302,8 @@ index 0000000..c0a8e9f
 +See the LICENSE.md file in the root directory for more details.
 +
 +The home screen of the comma 3X: a greeting, your car and whether it is ready, over the little car, parked in the season
-+and under the sky as they are outside right now. Along the bottom are your week, your last drive and your bests.
++and under the sky as they are outside right now. Along the bottom are your week, your last drive and your bests, or
++today's trip on a day with several stops.
 +
 +The device keeps no time zone, so the time of day is worked out from its last GPS position. Without one, or before the
 +clock is set, it says "Welcome back" under an evening sky.
@@ -1287,7 +1320,7 @@ index 0000000..c0a8e9f
 +from openpilot.selfdrive.ui.sunnypilot.layouts.look import car_paint, season_now
 +from openpilot.selfdrive.ui.ui_state import ui_state
 +from openpilot.sunnypilot.selfdrive.ui.car_name import current_car
-+from openpilot.sunnypilot.selfdrive.ui.drive_log import Best, Week
++from openpilot.sunnypilot.selfdrive.ui.drive_log import Best, Trip, Week
 +from openpilot.sunnypilot.selfdrive.ui.sky import last_position, local_hour, moon_phase, sun_height
 +from openpilot.system.ui.lib.application import gui_app, FontWeight
 +from openpilot.system.ui.lib.multilang import tr, tr_noop, trn
@@ -1360,6 +1393,14 @@ index 0000000..c0a8e9f
 +  return tr("{n} min").format(n=minutes) if minutes < 60 else tr("{h} h {m} min").format(h=minutes // 60, m=minutes % 60)
 +
 +
++def trip_title(trip: Trip, today: datetime.date | None) -> str:
++  return tr("Today's trip") if trip.day == today else tr("Trip on {d}").format(d=f"{trip.day:%b} {trip.day.day}")
++
++
++def stops_text(stops: int) -> str:
++  return trn("{n} stop", "{n} stops", stops).format(n=stops)
++
++
 +class HomeScene:
 +  def __init__(self):
 +    self._scene: PixelScene | None = None
@@ -1370,6 +1411,7 @@ index 0000000..c0a8e9f
 +    self._car = ""
 +    self._always_offroad = False
 +    self._week: Week | None = None
++    self._trip: Trip | None = None
 +    self._refreshed = float("-inf")
 +    self._pixels: np.ndarray | None = None
 +    self._painted: tuple | None = None
@@ -1382,6 +1424,7 @@ index 0000000..c0a8e9f
 +    self.alert_button: rl.Rectangle | None = None
 +    self.week_button: rl.Rectangle | None = None
 +    self.drive_button: rl.Rectangle | None = None
++    self.trip_button: rl.Rectangle | None = None
 +
 +  def _refresh(self) -> None:
 +    now = datetime.datetime.now(datetime.UTC) if system_time_valid() else None
@@ -1393,6 +1436,7 @@ index 0000000..c0a8e9f
 +    self._car = current_car(ui_state)
 +    self._always_offroad = ui_state.params.get_bool("OffroadMode")
 +    self._week = ui_state.drive_memory.week(ui_state.params)
++    self._trip = ui_state.drive_memory.trip(ui_state.params)
 +
 +  def draw_background(self, rect: rl.Rectangle) -> None:
 +    """The scene stands still, so it is drawn once and its pixels are put back every frame until the sky has changed.
@@ -1495,11 +1539,18 @@ index 0000000..c0a8e9f
 +    if memory.recent is not None:
 +      self.drive_button = drive
 +      self._arrow(drive.x + drive.width - 32, drive.y + 20)
++    last = rl.Rectangle(rect.x + wide + narrow + 2 * CARD_GAP, top, narrow, CARD_HEIGHT)
++    if self._trip is not None:
++      trip, self.trip_button = self._trip, last
++      self._draw_facts(last, trip_title(trip, trip.day), [distance_text(trip.distance, metric), f"{stops_text(trip.stops)}, {duration_text(trip.duration)}",
++                                                         tr("{n}% steered for you").format(n=round(100 * trip.steered_share))], GOLD)
++      self._arrow(last.x + last.width - 32, last.y + 20)
++      return
 +    bests = memory.log.bests
 +    facts = [distance_text(bests.get(Best.DISTANCE, 0), metric), tr("{t} steered in one go").format(t=duration_text(bests.get(Best.STEERED, 0)))]
 +    if Best.SMOOTH in bests:
 +      facts.append(tr("Smoothness {n}").format(n=round(bests[Best.SMOOTH])))
-+    self._draw_facts(rl.Rectangle(rect.x + wide + narrow + 2 * CARD_GAP, top, narrow, CARD_HEIGHT), tr("Your bests"), facts, GOLD)
++    self._draw_facts(last, tr("Your bests"), facts, GOLD)
 +
 +  @staticmethod
 +  def _arrow(x: float, y: float) -> None:
@@ -1670,10 +1721,10 @@ index 0000000..ccc185c
 +    rl.draw_text_ex(font, words, rl.Vector2(round(x - width * align), round(y)), size, 0, color(tint, alpha))
 diff --git a/openpilot/selfdrive/ui/sunnypilot/layouts/parked_screens.py b/openpilot/selfdrive/ui/sunnypilot/layouts/parked_screens.py
 new file mode 100644
-index 0000000..a41bfb6
+index 0000000..1916742
 --- /dev/null
 +++ b/openpilot/selfdrive/ui/sunnypilot/layouts/parked_screens.py
-@@ -0,0 +1,146 @@
+@@ -0,0 +1,157 @@
 +"""
 +Copyright (c) 2021-, sunnypilot, and a number of other contributors.
 +
@@ -1693,6 +1744,7 @@ index 0000000..a41bfb6
 +from openpilot.selfdrive.ui.sunnypilot.layouts.drive_recap import DriveRecap
 +from openpilot.selfdrive.ui.sunnypilot.layouts.five_weeks import FiveWeeks
 +from openpilot.selfdrive.ui.sunnypilot.layouts.parked_card import ParkedCard
++from openpilot.selfdrive.ui.sunnypilot.layouts.trip_view import TripView
 +from openpilot.selfdrive.ui.sunnypilot.layouts.whats_new import WhatsNew
 +from openpilot.selfdrive.ui.ui_state import device, ui_state
 +from openpilot.sunnypilot.selfdrive.ui.car_name import current_car
@@ -1807,7 +1859,7 @@ index 0000000..a41bfb6
 +  drive, saved = memory.recent
 +  try:
 +    week = memory.week(ui_state.params)  # as it is now
-+    saved = replace(saved, week=week if week is not None and week.drives > 0 else None)
++    saved = replace(saved, week=week if week is not None and week.drives > 0 else None, trip=memory.last_trip())
 +    gui_app.push_widget(DriveRecap(drive, current_car(ui_state), saved, _route_of(drive), again=True))
 +  except Exception:
 +    cloudlog.exception("could not show the last recap")
@@ -1820,6 +1872,16 @@ index 0000000..a41bfb6
 +      gui_app.push_widget(FiveWeeks(ui_state.drive_memory.log, today, ui_state.is_metric))
 +  except Exception:
 +    cloudlog.exception("could not show the last five weeks")
++
++
++def show_trip() -> None:
++  try:
++    memory = ui_state.drive_memory
++    trip = memory.trip(ui_state.params)
++    if trip is not None:
++      gui_app.push_widget(TripView(trip, memory.day(ui_state.params), ui_state.is_metric))
++  except Exception:
++    cloudlog.exception("could not show the trip")
 diff --git a/openpilot/selfdrive/ui/sunnypilot/layouts/settings/pixelpilot.py b/openpilot/selfdrive/ui/sunnypilot/layouts/settings/pixelpilot.py
 new file mode 100644
 index 0000000..a6b50fb
@@ -1972,12 +2034,98 @@ index d768334..dfe3575 100644
    def _draw_metrics_w_sunnylink(self, rect: rl.Rectangle, _temp, _panda, _connect):
      metrics = [_temp, _panda, _connect, self._sunnylink_status]
      start_y = int(rect.y) + METRIC_START_Y
+diff --git a/openpilot/selfdrive/ui/sunnypilot/layouts/trip_view.py b/openpilot/selfdrive/ui/sunnypilot/layouts/trip_view.py
+new file mode 100644
+index 0000000..8c81ffd
+--- /dev/null
++++ b/openpilot/selfdrive/ui/sunnypilot/layouts/trip_view.py
+@@ -0,0 +1,80 @@
++"""
++Copyright (c) 2021-, sunnypilot, and a number of other contributors.
++
++This file is part of sunnypilot and is licensed under the MIT License.
++See the LICENSE.md file in the root directory for more details.
++
++Today's trip on the comma 3X: the drives of a day with several stops, one under the other along a road, and what they add up to.
++A tap on "Today's trip" on the home screen opens it.
++"""
++import datetime
++
++import raylib_nb as rl
++
++from openpilot.selfdrive.ui.sunnypilot.layouts.home_scene import distance_text, duration_text, stops_text, trip_title
++from openpilot.selfdrive.ui.sunnypilot.layouts.parked_card import ParkedCard
++from openpilot.sunnypilot.selfdrive.ui.drive_log import Leg, Trip
++from openpilot.system.ui.lib.application import FontWeight
++from openpilot.system.ui.lib.multilang import tr, trn
++from openpilot.system.ui.sunnypilot.widgets.pixels import CORAL, GOLD, NIGHT, WHITE, block, color, mix
++
++LEFT, TOP = 110, 90
++ROAD_LEFT, ROAD_TOP, ROAD_HEIGHT = 1010, 110, 860
++MOST_ROWS, MOST_STEP = 6, 172
++STOP = 44  # the square of a stop
++BLOCKS, BLOCK_STEP = 44, 22
++
++
++class TripView(ParkedCard):
++  def __init__(self, trip: Trip, today: datetime.date | None, is_metric: bool):
++    super().__init__()
++    self._trip, self._metric = trip, is_metric
++    self._title = trip_title(trip, today)
++
++  def _draw(self, rect: rl.Rectangle) -> None:
++    trip, x, y = self._trip, rect.x + LEFT, rect.y + TOP
++    self._text(self._title, x, y, 84, FontWeight.SEMI_BOLD)
++    self._text(distance_text(trip.distance, self._metric), x, y + 180, 150, FontWeight.SEMI_BOLD, 1.0, GOLD)
++    facts = [tr("{t} on the road").format(t=duration_text(trip.duration)),
++             stops_text(trip.stops),
++             tr("{n}% steered for you").format(n=round(100 * trip.steered_share)),
++             tr("Longest drive: {d}").format(d=distance_text(max(leg.distance for leg in trip.legs), self._metric))]
++    for i, words in enumerate(facts):
++      self._text(words, x + 4, y + 390 + i * 76, 52, FontWeight.NORMAL, 0.85)
++    self._text(tr("Tap to close"), x + 4, rect.y + rect.height - 130, 40, FontWeight.NORMAL, 0.5)
++    self._draw_legs(rect.x + ROAD_LEFT, rect.y + ROAD_TOP)
++
++  def _draw_legs(self, x: float, top: float) -> None:
++    legs = self._trip.legs
++    hidden = len(legs) - MOST_ROWS + 1 if len(legs) > MOST_ROWS else 0  # one row tells about those
++    rows = len(legs) - hidden + (hidden > 0)
++    step = min(ROAD_HEIGHT / rows, MOST_STEP)
++    y = top + (ROAD_HEIGHT - rows * step) / 2
++    middle = x + STOP / 2
++    for i in range(int((rows - 1) * step // 24)):  # the road from one stop to the next
++      block(middle - 4, y + STOP / 2 + i * 24, 8, 14, color(WHITE, 0.28))
++    if hidden:
++      self._stop(x, y, False)
++      earlier = sum(leg.distance for leg in legs[:hidden])
++      words = trn("{n} earlier drive", "{n} earlier drives", hidden).format(n=hidden)
++      self._text(f"{words}, {distance_text(earlier, self._metric)}", x + 90, y - 4, 48, FontWeight.MEDIUM, 0.7)
++      y += step
++    most = max(*(leg.distance for leg in legs[hidden:]), 1)
++    for i, leg in enumerate(legs[hidden:]):
++      self._draw_leg(x, y + i * step, leg, most, last=i == len(legs) - hidden - 1)
++
++  @staticmethod
++  def _stop(x: float, y: float, last: bool) -> None:
++    block(x, y, STOP, STOP, color(GOLD if last else WHITE))
++    block(x + 10, y + 10, STOP - 20, STOP - 20, color(NIGHT))
++
++  def _draw_leg(self, x: float, y: float, leg: Leg, most: int, last: bool) -> None:
++    self._stop(x, y, last)
++    steered = round(100 * leg.steered / leg.moving) if leg.moving > 0 else 0
++    right = x + 90 + BLOCKS * BLOCK_STEP - 4
++    self._text(distance_text(leg.distance, self._metric), x + 90, y - 6, 52, FontWeight.SEMI_BOLD)
++    self._text(f"{duration_text(leg.duration)}, {tr('{n}% steered').format(n=steered)}", right, y, 42, FontWeight.NORMAL, 0.75, align=1.0)
++    lit = max(1, round(BLOCKS * leg.distance / most))
++    for k in range(BLOCKS):
++      tint = color(mix(CORAL, GOLD, k / BLOCKS) if last else WHITE, 1.0 if last else 0.55) if k < lit else color(WHITE, 0.08)
++      block(x + 90 + k * BLOCK_STEP, y + 66, BLOCK_STEP - 4, 24, tint)
 diff --git a/openpilot/selfdrive/ui/sunnypilot/layouts/whats_new.py b/openpilot/selfdrive/ui/sunnypilot/layouts/whats_new.py
 new file mode 100644
-index 0000000..27bb4b9
+index 0000000..191fd89
 --- /dev/null
 +++ b/openpilot/selfdrive/ui/sunnypilot/layouts/whats_new.py
-@@ -0,0 +1,61 @@
+@@ -0,0 +1,60 @@
 +"""
 +Copyright (c) 2021-, sunnypilot, and a number of other contributors.
 +
@@ -1997,12 +2145,11 @@ index 0000000..27bb4b9
 +from openpilot.system.ui.sunnypilot.widgets.pixels import CORAL, GOLD, block, color, mix
 +from openpilot.system.ui.sunnypilot.widgets.wordmark import COLUMNS, draw_wordmark
 +
-+NUMBER = 4
++NUMBER = 5
 +NEWS = (
-+  (tr_noop("A recap while you wait in park"), tr_noop("It comes up after 30 seconds with the car on.")),
-+  (tr_noop("The recap closes by itself"), tr_noop("The last page used to stay on the screen.")),
-+  (tr_noop("See when an update is waiting"), tr_noop("In Settings, Software. FINISH gets it ready.")),
-+  (tr_noop("Rather not have the recap in park?"), tr_noop("Switch it off in Settings, then PixelPilot.")),
++  (tr_noop("Your trips"), tr_noop("On a day with several stops, all your drives together.")),
++  (tr_noop("In the recap"), tr_noop("A page with each drive, the stops and the total.")),
++  (tr_noop("And on the home screen"), tr_noop("In place of your bests, until the next day. Tap it for more.")),
 +)
 +READ_AFTER = 8.0  # seconds on the screen. Then it does not come back, also when you did not touch it
 +LOGO = 9
@@ -2371,10 +2518,10 @@ index 0000000..c4ae707
 +  unittest.main()
 diff --git a/openpilot/selfdrive/ui/sunnypilot/tests/test_drive_log.py b/openpilot/selfdrive/ui/sunnypilot/tests/test_drive_log.py
 new file mode 100644
-index 0000000..c28e25a
+index 0000000..cfc80fc
 --- /dev/null
 +++ b/openpilot/selfdrive/ui/sunnypilot/tests/test_drive_log.py
-@@ -0,0 +1,105 @@
+@@ -0,0 +1,145 @@
 +"""
 +Copyright (c) 2021-, sunnypilot, and a number of other contributors.
 +
@@ -2385,7 +2532,7 @@ index 0000000..c28e25a
 +import json
 +
 +from openpilot.common.test import OpenpilotTestCase
-+from openpilot.sunnypilot.selfdrive.ui.drive_log import KEEP_DAYS, RECORDS_AFTER, Best, Day, DriveLog
++from openpilot.sunnypilot.selfdrive.ui.drive_log import KEEP_DAYS, RECORDS_AFTER, Best, Day, DriveLog, Leg
 +from openpilot.sunnypilot.selfdrive.ui.drive_tracker import Drive
 +
 +THURSDAY = datetime.date(2026, 12, 24)
@@ -2480,12 +2627,52 @@ index 0000000..c28e25a
 +      self.assertEqual(sum(day.drives for _, days in weeks for day in days if day), 2)
 +    self.assertEqual([day is None for day in log.weeks(THURSDAY)[-1][1]], [False] * 4 + [True] * 3)
 +    assert (THURSDAY + 3 * DAY - (monday - 28 * DAY)).days < KEEP_DAYS  # none of them has been thrown away yet
++
++  def test_a_trip(self):
++    log = DriveLog()
++    log.add(drive(50), THURSDAY - DAY)
++    assert log.add(drive(10, minutes=20, steered=0.5), THURSDAY).trip is None
++    assert log.add(drive(10, minutes=20, steered=0.5), THURSDAY).trip is None  # there and back again
++    trip = log.add(drive(20, minutes=40, steered=1.0), THURSDAY).trip
++    assert trip is not None and trip.day == THURSDAY and trip.stops == 2
++    self.assertEqual((trip.distance, trip.duration), (40 * 1609, 80 * 60))  # without yesterday
++    self.assertAlmostEqual(trip.steered_share, 0.75)
++    self.assertEqual(DriveLog.load(json.loads(json.dumps(log.dump()))).trip(THURSDAY), trip)
++    assert log.trip(THURSDAY - DAY) is None and log.trip(THURSDAY + DAY) is None and log.trip(None) is None
++    assert log.add(drive(), THURSDAY + DAY).trip is None and len(log.legs) == 1  # a new day
++
++  def test_one_stop_is_enough_when_it_is_far(self):
++    log = DriveLog()
++    assert log.add(drive(200), THURSDAY).trip is None
++    trip = log.add(drive(5), THURSDAY).trip
++    assert trip is not None and trip.stops == 1
++
++  def test_a_day_of_which_not_all_drives_are_known_is_no_trip(self):
++    log = DriveLog()
++    for _ in range(3):
++      log.add(drive(), THURSDAY)
++    good = log.dump()
++    old = {name: value for name, value in good.items() if name != "legs"}  # from before there were trips
++    for legs in (None, [], 5, ["x"], [5, [1, 2, 3, 4]], good["legs"][:-1], [*good["legs"][:-1], [1, 2]], [*good["legs"][:-1], "x"]):
++      with self.subTest(legs=legs):
++        again = DriveLog.load({**old, "legs": legs})
++        assert again.trip(THURSDAY) is None and again.days == DriveLog.load(good).days
++        assert again.add(drive(), THURSDAY).trip is None
++        again.legs_day = None
++        for _ in range(3):
++          tomorrow = again.add(drive(), THURSDAY + DAY)
++        assert tomorrow.trip is not None
++
++  def test_numbers_that_make_no_sense(self):
++    log = DriveLog.load({"days": {"2026-12-24": [3, 3, 3, 3]}, "legs": ["2026-12-24", [-1, float("nan"), "x", 9], [0, 0, 0, 0], [0, 0, 0, 0]]})
++    trip = log.trip(THURSDAY)
++    assert trip is not None and trip.legs[0] == Leg(0, 0, 0, 0) and trip.steered_share == 0
 diff --git a/openpilot/selfdrive/ui/sunnypilot/tests/test_drive_memory.py b/openpilot/selfdrive/ui/sunnypilot/tests/test_drive_memory.py
 new file mode 100644
-index 0000000..6dc64bb
+index 0000000..a0aa93f
 --- /dev/null
 +++ b/openpilot/selfdrive/ui/sunnypilot/tests/test_drive_memory.py
-@@ -0,0 +1,219 @@
+@@ -0,0 +1,239 @@
 +"""
 +Copyright (c) 2021-, sunnypilot, and a number of other contributors.
 +
@@ -2695,6 +2882,26 @@ index 0000000..6dc64bb
 +    assert memory.take_finished() is None and memory.clear()  # nothing left, and that is fine
 +    self.drive(memory, 600, start=5000)
 +    assert DriveMemory(self.path).log.drives == 1
++
++  def test_a_trip(self):
++    memory = DriveMemory(self.path)
++    end = self.drive(memory, 600)
++    end = self.drive(memory, 600, start=end + 1000)
++    _, saved = memory.take_finished(end)
++    assert saved.trip is None and memory.trip(None) is None and memory.last_trip() is None
++    now = self.go(memory, end + 1000, 600)
++    _, so_far = memory.take_so_far(self.state)  # the drive you are on counts in park, but is not kept yet
++    assert so_far.trip.stops == 2 and memory.trip(None) is None and len(memory.log.legs) == 2
++    self.turn_off(memory, now)
++    for again in (memory, DriveMemory(self.path)):
++      trip = again.trip(None)
++      assert trip == again.last_trip() and trip.stops == 2
++      self.assertAlmostEqual(trip.distance, 36_000, delta=100)
++    with mock.patch.object(drive_memory, "today", return_value=TODAY + datetime.timedelta(days=1)):
++      assert memory.trip(None) is None and memory.last_trip() == trip  # the last recap still has it
++    with mock.patch.object(drive_memory, "today", return_value=None):
++      self.drive(memory, 900, start=now + 5000)  # nobody knows on which day
++    assert memory.last_trip() is None
 +
 +  def test_the_last_week_until_the_clock_is_set(self):
 +    memory = DriveMemory(self.path)
@@ -4280,18 +4487,18 @@ index 0000000..d9a16ea
 +  return name.split(" (")[0]  # one platform covers several trims, so do not guess which of them this is
 diff --git a/openpilot/sunnypilot/selfdrive/ui/drive_log.py b/openpilot/sunnypilot/selfdrive/ui/drive_log.py
 new file mode 100644
-index 0000000..b522af5
+index 0000000..e20842c
 --- /dev/null
 +++ b/openpilot/sunnypilot/selfdrive/ui/drive_log.py
-@@ -0,0 +1,162 @@
+@@ -0,0 +1,225 @@
 +"""
 +Copyright (c) 2021-, sunnypilot, and a number of other contributors.
 +
 +This file is part of sunnypilot and is licensed under the MIT License.
 +See the LICENSE.md file in the root directory for more details.
 +
-+What the device remembers about your drives: the totals of each day for five weeks, those of all time, and your bests. No places, no
-+times of day and no routes. drive_memory.py keeps it in a file on the device.
++What the device remembers about your drives: the totals of each day for five weeks, those of all time, your bests, and each drive of
++the last day you drove. No places, no times of day and no routes. drive_memory.py keeps it in a file on the device.
 +"""
 +import datetime
 +import math
@@ -4304,6 +4511,8 @@ index 0000000..b522af5
 +
 +KEEP_DAYS = 35
 +RECORDS_AFTER = 3  # drives. Before that nearly every drive would be a record
++TRIP_STOPS = 2  # there and back again is no trip
++LONG_TRIP = 100_000.0  # meters. Unless it is far: then one stop is enough
 +
 +
 +class Best(StrEnum):
@@ -4337,6 +4546,39 @@ index 0000000..b522af5
 +
 +
 +@dataclass(frozen=True)
++class Leg:
++  """One drive of a trip, in whole meters and seconds."""
++  distance: int
++  duration: int  # standing still included
++  moving: int
++  steered: int
++
++
++@dataclass(frozen=True)
++class Trip:
++  """All drives of one day, with a stop between each two."""
++  day: datetime.date
++  legs: tuple[Leg, ...]
++
++  @property
++  def distance(self) -> int:
++    return sum(leg.distance for leg in self.legs)
++
++  @property
++  def duration(self) -> int:
++    return sum(leg.duration for leg in self.legs)
++
++  @property
++  def stops(self) -> int:
++    return len(self.legs) - 1
++
++  @property
++  def steered_share(self) -> float:
++    moving = sum(leg.moving for leg in self.legs)
++    return sum(leg.steered for leg in self.legs) / moving if moving > 0 else 0.0
++
++
++@dataclass(frozen=True)
 +class Record:
 +  best: Best
 +  value: float
@@ -4349,6 +4591,7 @@ index 0000000..b522af5
 +  week: Week | None = None
 +  smooth_before: int | None = None  # your best score until this drive
 +  milestone: Milestone | None = None
++  trip: Trip | None = None
 +
 +
 +def _number(value: Any) -> float:
@@ -4363,6 +4606,8 @@ index 0000000..b522af5
 +  bests: dict[Best, float] = field(default_factory=dict)
 +  drives: int = 0
 +  total: tuple[float, float] = (0.0, 0.0)  # meters of all time, and those of them with openpilot steering
++  legs: list[Leg] = field(default_factory=list)  # the drives of the last day, the first one first
++  legs_day: datetime.date | None = None
 +
 +  @classmethod
 +  def load(cls, data: Any) -> "DriveLog":
@@ -4385,7 +4630,21 @@ index 0000000..b522af5
 +    total = data.get("total")
 +    if isinstance(total, list) and len(total) == 2:
 +      log.total = _number(total[0]), min(_number(total[1]), _number(total[0]))
++    log._load_legs(data.get("legs"))
 +    return log
++
++  def _load_legs(self, data: Any) -> None:
++    """The day, and then its drives."""
++    if not (isinstance(data, list) and data and isinstance(data[0], str)):
++      return
++    try:
++      self.legs_day = datetime.date.fromisoformat(data[0])
++    except ValueError:
++      return
++    for leg in data[1:]:  # one that is missing is noticed in trip()
++      if isinstance(leg, list) and len(leg) == 4:
++        distance, duration, moving, steered = (int(_number(value)) for value in leg)
++        self.legs.append(Leg(distance, duration, moving, min(steered, moving)))
 +
 +  def dump(self) -> dict:
 +    return {
@@ -4393,16 +4652,17 @@ index 0000000..b522af5
 +      "bests": {str(best): round(value) for best, value in self.bests.items()},
 +      "drives": self.drives,
 +      "total": [round(meters) for meters in self.total],
++      "legs": [self.legs_day.isoformat(), *([leg.distance, leg.duration, leg.moving, leg.steered] for leg in self.legs)] if self.legs_day else [],
 +    }
 +
 +  def add(self, drive: Drive, today: datetime.date | None, *, records: bool = True, smooth: bool = True) -> Saved:
 +    """Adds a finished drive. today is None while the device does not know the day: the drive still counts for your bests."""
-+    record, week, smooth_before = None, None, None
++    record, week, smooth_before, trip = None, None, None, None
 +    if records:
 +      record = self._new_record(drive)
 +      if today is not None:
 +        self._add_to_day(drive, today)
-+        week = self.week(today)
++        week, trip = self.week(today), self.trip(today)
 +      self.drives += 1
 +      self.total = self.total[0] + drive.distance, self.total[1] + drive.steered_distance
 +    if smooth:
@@ -4410,7 +4670,7 @@ index 0000000..b522af5
 +      smooth_before = round(before) if before is not None else None
 +      if drive.moving >= 60 * SHORTEST_SCORED:  # around the block without braking hard is no feat
 +        self.bests[Best.SMOOTH] = max(before or 0.0, float(drive.smoothness))
-+    return Saved(record, week, smooth_before)
++    return Saved(record, week, smooth_before, trip=trip)
 +
 +  def _new_record(self, drive: Drive) -> Record | None:
 +    found = None
@@ -4430,6 +4690,16 @@ index 0000000..b522af5
 +    day.moving += drive.moving
 +    day.steered += drive.steered
 +    day.drives += 1
++    if self.legs_day != today:
++      self.legs, self.legs_day = [], today
++    self.legs.append(Leg(round(drive.distance), round(drive.duration), round(drive.moving), round(min(drive.steered, drive.moving))))
++
++  def trip(self, day: datetime.date | None) -> Trip | None:
++    """The drives of that day, when they add up to a trip. Only the last day you drove has them."""
++    if day is None or day != self.legs_day or len(self.legs) != self.days.get(day, Day()).drives:
++      return None  # not all of them are known, as on the day of the update that brought this
++    trip = Trip(day, tuple(self.legs))
++    return trip if trip.stops >= TRIP_STOPS or (trip.stops > 0 and trip.distance >= LONG_TRIP) else None
 +
 +  def weeks(self, today: datetime.date) -> list[tuple[datetime.date, list[Day | None]]]:
 +    """The last five weeks, the oldest first: their Monday, and their days from there. None is a day still to come."""
@@ -4448,10 +4718,10 @@ index 0000000..b522af5
 +                sum(day.steered for day in days) / moving if moving > 0 else 0.0)
 diff --git a/openpilot/sunnypilot/selfdrive/ui/drive_memory.py b/openpilot/sunnypilot/selfdrive/ui/drive_memory.py
 new file mode 100644
-index 0000000..336724a
+index 0000000..c04b0e9
 --- /dev/null
 +++ b/openpilot/sunnypilot/selfdrive/ui/drive_memory.py
-@@ -0,0 +1,224 @@
+@@ -0,0 +1,234 @@
 +"""
 +Copyright (c) 2021-, sunnypilot, and a number of other contributors.
 +
@@ -4461,7 +4731,7 @@ index 0000000..336724a
 +Measures each drive on the comma 3X and remembers the totals: see drive_tracker.py and drive_log.py for what those are.
 +
 +It is kept in a small file on the device and not in a param, because new params need everything to be compiled again. The
-+file has daily totals, your bests, and the numbers and speed line of the last drive. No places and no times of day. Nothing
++file has daily totals, your bests, the drives of your last day, and the numbers and speed line of the last drive. No places and no times of day. Nothing
 +uploads it.
 +"""
 +import copy
@@ -4478,7 +4748,7 @@ index 0000000..336724a
 +from openpilot.common.swaglog import cloudlog
 +from openpilot.common.time_helpers import system_time_valid
 +from openpilot.selfdrive.navigation.helpers import latest_gps_source
-+from openpilot.sunnypilot.selfdrive.ui.drive_log import Best, DriveLog, Record, Saved, Week
++from openpilot.sunnypilot.selfdrive.ui.drive_log import Best, DriveLog, Record, Saved, Trip, Week
 +from openpilot.sunnypilot.selfdrive.ui.drive_tracker import Drive, DriveTracker
 +from openpilot.sunnypilot.selfdrive.ui.milestones import Kind, Milestone, new_milestone
 +from openpilot.sunnypilot.selfdrive.ui.sky import last_position, local_time
@@ -4525,7 +4795,7 @@ index 0000000..336724a
 +
 +
 +def dump_recap(drive: Drive, saved: Saved) -> dict:
-+  """Without the places: those are never written down. The week is worked out again when it is needed."""
++  """Without the places: those are never written down. The week and the trip are worked out again when they are needed."""
 +  record, milestone = saved.record, saved.milestone
 +  return {
 +    **{name: round(getattr(drive, name), 2) for name in NUMBERS}, **{name: getattr(drive, name) for name in COUNTS},
@@ -4598,6 +4868,16 @@ index 0000000..336724a
 +  def week(self, params) -> Week | None:
 +    day = self.day(params)
 +    return self.log.week(day) if day is not None else None
++
++  def trip(self, params) -> Trip | None:
++    """Today's, up to the last time you parked."""
++    return self.log.trip(self.day(params))
++
++  def last_trip(self) -> Trip | None:
++    """The one your last drive was part of."""
++    trip = self.log.trip(self.last_day)
++    # a drive on a day the device did not know is in no trip
++    return trip if trip is not None and self.last is not None and abs(trip.legs[-1].distance - self.last.distance) <= 1 else None
 +
 +  def update(self, ui_state, now: float | None = None) -> None:
 +    if self.failed:
@@ -5665,10 +5945,10 @@ index 0000000..c097520
 +            self._behind_a_car > CAR_AHEAD_SHARE * self._crawled)
 diff --git a/openpilot/sunnypilot/selfdrive/ui/update_notes.py b/openpilot/sunnypilot/selfdrive/ui/update_notes.py
 new file mode 100644
-index 0000000..871289a
+index 0000000..2d318ca
 --- /dev/null
 +++ b/openpilot/sunnypilot/selfdrive/ui/update_notes.py
-@@ -0,0 +1,94 @@
+@@ -0,0 +1,95 @@
 +"""
 +Copyright (c) 2021-, sunnypilot, and a number of other contributors.
 +
@@ -5690,6 +5970,7 @@ index 0000000..871289a
 +from openpilot.common.swaglog import cloudlog
 +
 +NOTES = (
++  (4, ("Your trips: on a day with several stops, all your drives together", "In the recap, and on the home screen until the next day")),
 +  (3, ("A recap after 30 seconds in park with the car on", "The last page of the recap closes by itself",
 +       "Settings, Software says when a downloaded update is waiting", "FINISH gets it ready without Wi-Fi")),
 +  (2, ("The home screen stays up until you leave park", "The boot scene also shows when the car is already on")),

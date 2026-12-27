@@ -131,6 +131,13 @@ with OpenpilotPrefix():
   assert mem.last is not None and os.path.exists(mem._path)
   PixelPilotLayout._ask_to_clear(); run(.1); assert top()=="ConfirmDialog"; gui_app.get_active_widget()._cancel_button_callback(); run(.1); assert mem.last is not None and os.path.exists(mem._path)
   PixelPilotLayout._ask_to_clear(); run(.1); gui_app.get_active_widget()._confirm_button_callback(); run(.2); assert top()=="MainLayout" and mem.last is None and not os.path.exists(mem._path) and ps._route is None and h._scene.week_button is None; print("drive data is erased only after you confirm")
+  for _ in range(2): drive()
+  h._scene._refreshed=float("-inf"); mem.take_finished(); run(.2); assert h._scene.trip_button is None
+  drive(); run(.2); assert top()=="DriveRecap"; r=gui_app.get_active_widget(); pages=len(r._pages); skip(60); assert top()=="MainLayout" and mem.recent[1].trip.stops==2
+  tap("trip_button"); assert top()=="TripView",top(); run(1); assert top()=="TripView"; gui_app.get_active_widget()._handle_mouse_release(mid); run(.1); assert top()=="MainLayout"
+  tap("drive_button"); r=gui_app.get_active_widget(); assert len(r._pages)==pages and r._saved.trip.stops==2; ui_state.started=True; run(.05); ui_state.started=False; run(.1)
+  days,drive_memory.today=drive_memory.today,lambda p: datetime.date(2026,12,25); h._scene._refreshed=float("-inf"); run(.2); assert h._scene.trip_button is None and h._scene.week_button is not None; drive_memory.today=days
+  assert mem.clear(); h._scene._refreshed=float("-inf"); run(.1); assert h._scene.trip_button is None; print("a day with several stops is a trip, until the next day")
   mem.log.total=(99*1609.344,0.0); drive(); run(.2); assert top()=="DriveRecap" and mem.recent[1].milestone.number==100; run(12); assert top()=="DriveRecap" and gui_app.get_active_widget()._page>0; ui_state.ignition=True; run(.1); ui_state.ignition=False; run(.1); print("a milestone comes up in the recap")
   st=main._layouts[M.MainState.SETTINGS]; st.set_current_panel(PanelType.PIXELPILOT); main._set_current_layout(M.MainState.SETTINGS); run(.3)
   for o in Option: st._panels[PanelType.PIXELPILOT].instance._switches[o].action_item.toggle._handle_mouse_release(mid); assert not opt.on(o), o
