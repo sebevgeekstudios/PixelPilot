@@ -1,12 +1,12 @@
 diff --git a/openpilot/selfdrive/ui/layouts/main.py b/openpilot/selfdrive/ui/layouts/main.py
-index 504a264..6a7cf47 100644
+index 504a264..6175701 100644
 --- a/openpilot/selfdrive/ui/layouts/main.py
 +++ b/openpilot/selfdrive/ui/layouts/main.py
 @@ -14,6 +14,7 @@ from openpilot.selfdrive.ui.body.layouts.onroad import BodyLayout
  if gui_app.sunnypilot_ui():
    from openpilot.selfdrive.ui.sunnypilot.layouts.settings.settings import SettingsLayoutSP as SettingsLayout
    from openpilot.selfdrive.ui.sunnypilot.layouts.home import HomeLayoutSP as HomeLayout
-+  from openpilot.selfdrive.ui.sunnypilot.layouts.parked_screens import show_boot_intro, show_parked_screens
++  from openpilot.selfdrive.ui.sunnypilot.layouts.parked_screens import close_parked_screens, show_boot_intro, show_parked_screens
  
  
  class MainState(IntEnum):
@@ -21,11 +21,20 @@ index 504a264..6a7cf47 100644
      self._handle_onroad_transition()
      self._render_main_content()
 +    if gui_app.sunnypilot_ui():
-+      show_parked_screens(on_home=self._current_mode == MainState.HOME)
++      show_parked_screens(on_home=self._current_mode == MainState.HOME, on_road=self._current_mode == MainState.ONROAD)
  
    def _setup_callbacks(self):
      self._sidebar.set_callbacks(on_settings=self._on_settings_clicked,
-@@ -79,8 +84,9 @@ class MainLayout(Widget):
+@@ -70,6 +75,8 @@ class MainLayout(Widget):
+       layout.set_click_callback(self._on_onroad_clicked)
+ 
+     device.add_interactive_timeout_callback(self._set_mode_for_state)
++    if gui_app.sunnypilot_ui():
++      device.add_interactive_timeout_callback(close_parked_screens)
+     ui_state.add_on_body_changed_callbacks(self._on_body_changed)
+ 
+   def _update_layout_rects(self):
+@@ -79,8 +86,9 @@ class MainLayout(Widget):
      self._content_rect = rl.Rectangle(self._rect.x + x_offset, self._rect.y, self._rect.width - x_offset, self._rect.height)
  
    def _handle_onroad_transition(self):
@@ -37,7 +46,7 @@ index 504a264..6a7cf47 100644
  
        self._set_mode_for_state()
  
-@@ -91,7 +97,7 @@ class MainLayout(Widget):
+@@ -91,7 +99,7 @@ class MainLayout(Widget):
        self._sidebar.set_visible(not ui_state.ignition)
        return
  
@@ -46,7 +55,7 @@ index 504a264..6a7cf47 100644
        # Don't hide sidebar from interactive timeout
        if self._current_mode != MainState.ONROAD:
          self._sidebar.set_visible(False)
-@@ -115,6 +121,10 @@ class MainLayout(Widget):
+@@ -115,6 +123,10 @@ class MainLayout(Widget):
      self.open_settings(PanelType.DEVICE)
  
    def _on_bookmark_clicked(self):
@@ -89,18 +98,19 @@ index 4e6634f..348cfdf 100644
      desc_x = welcome_x
      # TODO: Label doesn't top align when wrapping
 diff --git a/openpilot/selfdrive/ui/layouts/settings/software.py b/openpilot/selfdrive/ui/layouts/settings/software.py
-index e4bc928..291eacf 100644
+index e4bc928..ae5ef37 100644
 --- a/openpilot/selfdrive/ui/layouts/settings/software.py
 +++ b/openpilot/selfdrive/ui/layouts/settings/software.py
-@@ -3,6 +3,7 @@ import time
+@@ -3,6 +3,8 @@ import time
  import datetime
  from openpilot.common.time_helpers import system_time_valid
  from openpilot.selfdrive.ui.ui_state import ui_state
 +from openpilot.sunnypilot.selfdrive.ui.update_notes import update_notes
++from openpilot.sunnypilot.selfdrive.ui.update_waiting import update_waiting
  from openpilot.system.ui.lib.application import gui_app
  from openpilot.system.ui.lib.multilang import tr, trn
  from openpilot.system.ui.widgets import Widget, DialogResult
-@@ -94,7 +95,7 @@ class SoftwareLayout(Widget):
+@@ -94,7 +96,7 @@ class SoftwareLayout(Widget):
  
      # Update current version and release notes
      current_desc = ui_state.params.get("UpdaterCurrentDescription") or ""
@@ -109,7 +119,19 @@ index e4bc928..291eacf 100644
      self._version_item.action_item.set_text(current_desc)
      self._version_item.set_description(current_release_notes)
  
-@@ -144,7 +145,8 @@ class SoftwareLayout(Widget):
+@@ -120,6 +122,11 @@ class SoftwareLayout(Widget):
+       elif fetch_available:
+         self._download_btn.action_item.set_value(tr("update available"))
+         self._download_btn.action_item.set_text(tr("DOWNLOAD"))
++      elif not update_available and update_waiting(ui_state.params.get("UpdaterTargetBranch") or "", ui_state.params.get("GitCommit") or ""):
++        # FINISH asks for the download again. That makes it ready on any network, and there is little left to fetch
++        metered = ui_state.params.get_bool("NetworkMetered")
++        self._download_btn.action_item.set_value(tr("downloaded, waiting for Wi-Fi") if metered else tr("downloaded, not ready yet"))
++        self._download_btn.action_item.set_text(tr("FINISH"))
+       else:
+         last_update = ui_state.params.get("LastUpdateTime")
+         if last_update:
+@@ -144,7 +151,8 @@ class SoftwareLayout(Widget):
      self._install_btn.set_visible(ui_state.is_offroad() and update_available)
      if update_available:
        new_desc = ui_state.params.get("UpdaterNewDescription") or ""
@@ -612,10 +634,10 @@ index 0000000..8c3373f
 +      block(0, i * self.square + 14, width, 1, tint)
 diff --git a/openpilot/selfdrive/ui/sunnypilot/layouts/drive_recap.py b/openpilot/selfdrive/ui/sunnypilot/layouts/drive_recap.py
 new file mode 100644
-index 0000000..81830c5
+index 0000000..8a61e7d
 --- /dev/null
 +++ b/openpilot/selfdrive/ui/sunnypilot/layouts/drive_recap.py
-@@ -0,0 +1,415 @@
+@@ -0,0 +1,417 @@
 +"""
 +Copyright (c) 2021-, sunnypilot, and a number of other contributors.
 +
@@ -624,8 +646,8 @@ index 0000000..81830c5
 +
 +The recap after a drive on the comma 3X: the little car comes to a stop while it gets dark, then come the numbers, the line
 +of the drive, your week and how smooth it was, all in square blocks. It is laid out on a small canvas and drawn enlarged
-+(see big_canvas.py). A tap goes on to the next page, and starting the car closes it. Opened again from the home screen, it
-+begins with the numbers.
++(see big_canvas.py). A tap goes on to the next page, and starting the car closes it. After the last page it closes by itself.
++Opened again from the home screen, it begins with the numbers. In park with the car on, it stays until you leave park.
 +"""
 +import math
 +from collections.abc import Callable
@@ -653,7 +675,8 @@ index 0000000..81830c5
 +ROAD_SPEED = 34  # cells of the scene per second, before it slows down
 +RECORD_AT, RECORD_SECONDS = 2.6, 4.0  # on the recap page
 +ROWS_FADE, CARD_FADE = 0.35, 0.5  # seconds
-+PAGE_SECONDS = 5.6  # then the next one slides in. The last one stays
++PAGE_SECONDS = 5.6  # then the next one slides in
++LAST_PAGE_SECONDS = 10.0  # then you are back home
 +SLIDE_SECONDS = 0.7
 +
 +LEFT, TOP = 24, 14  # the canvas is a little higher than the comma four's screen
@@ -732,7 +755,8 @@ index 0000000..81830c5
 +
 +
 +class DriveRecap(Widget):
-+  def __init__(self, drive: Drive, car: str, saved: Saved | None = None, art: drive_art.DriveArt | None = None, again: bool = False):
++  def __init__(self, drive: Drive, car: str, saved: Saved | None = None, art: drive_art.DriveArt | None = None, again: bool = False,
++               car_on: bool = False):
 +    super().__init__()
 +    self._drive = drive
 +    self._car = car
@@ -741,7 +765,7 @@ index 0000000..81830c5
 +    self._scene = PixelScene(4 * 2 * CANVAS_HEIGHT, 4 * CANVAS_HEIGHT, season_now(), color=car_paint())
 +    self._painted = False  # once the car stands still, so does the picture
 +    self._skip = SUNSET_SECONDS if again else 0.0
-+    self._again = again
++    self._until_drive = again or car_on  # those come up while the car can be on
 +    self._start = rl.get_time() - self._skip
 +
 +    self._pages: list[Callable[[rl.Rectangle, float], None]] = [self._render_recap]
@@ -789,13 +813,13 @@ index 0000000..81830c5
 +
 +  def _update_state(self):
 +    super()._update_state()
-+    leaving = ui_state.driving_view if self._again else ui_state.ignition  # one you opened yourself stays while the car is only on
++    leaving = ui_state.driving_view if self._until_drive else ui_state.ignition
++    seconds = PAGE_SECONDS if self._page + 1 < len(self._pages) else LAST_PAGE_SECONDS
++    if self._page == self._art_page:  # nothing is left of it at the end, so there is nothing more to look at
++      seconds = drive_art.SECONDS
 +    if leaving or not device.awake:  # or the screen went dark: next time you want to see home
 +      self._close()
-+    elif self._page == self._art_page:  # nothing is left of it at the end, so it is never the one that stays
-+      if rl.get_time() - self._page_start >= drive_art.SECONDS:
-+        self._next_page()
-+    elif self._page + 1 < len(self._pages) and rl.get_time() - self._page_start >= PAGE_SECONDS:
++    elif rl.get_time() - self._page_start >= seconds:
 +      self._next_page()
 +
 +  def _handle_mouse_release(self, mouse_pos: MousePos):
@@ -1646,10 +1670,10 @@ index 0000000..ccc185c
 +    rl.draw_text_ex(font, words, rl.Vector2(round(x - width * align), round(y)), size, 0, color(tint, alpha))
 diff --git a/openpilot/selfdrive/ui/sunnypilot/layouts/parked_screens.py b/openpilot/selfdrive/ui/sunnypilot/layouts/parked_screens.py
 new file mode 100644
-index 0000000..2e6a18f
+index 0000000..a41bfb6
 --- /dev/null
 +++ b/openpilot/selfdrive/ui/sunnypilot/layouts/parked_screens.py
-@@ -0,0 +1,117 @@
+@@ -0,0 +1,146 @@
 +"""
 +Copyright (c) 2021-, sunnypilot, and a number of other contributors.
 +
@@ -1675,6 +1699,8 @@ index 0000000..2e6a18f
 +from openpilot.sunnypilot.selfdrive.ui.drive_tracker import Drive
 +from openpilot.sunnypilot.selfdrive.ui.pixel_options import Option
 +from openpilot.system.ui.lib.application import gui_app
++
++RECAP_AFTER = 30.0  # seconds in park with the car on
 +
 +_route: tuple[Drive, DriveArt] | None = None  # the picture of the last drive, until the next one or a restart
 +
@@ -1705,9 +1731,36 @@ index 0000000..2e6a18f
 +  return _route[1] if _route is not None and _route[0] is drive else None
 +
 +
-+def show_parked_screens(on_home: bool) -> None:
++def _show_recap_in_park() -> None:
++  """You are waiting in park with the car on: the drive so far, and then the home screen until you leave park."""
++  options, wait = ui_state.pixel_options, ui_state.park_wait
++  if wait.parked_for() < RECAP_AFTER or not (options.on(Option.RECAP) and options.on(Option.PARK_RECAP)):
++    return
++  try:
++    so_far = ui_state.drive_memory.take_so_far(ui_state)
++    if so_far is not None:
++      recap = DriveRecap(so_far[0], current_car(ui_state), so_far[1], car_on=True)
++      wait.rest()
++      ui_state.reset_onroad_sleep_timer()  # in case the screen is set to dim or go dark on a drive
++      gui_app.push_widget(recap)
++  except Exception:
++    cloudlog.exception("could not show the recap in park")
++    wait.show_driving()
++
++
++def close_parked_screens() -> None:
++  """Nobody has touched the screen for a while. With the car off it goes dark now, or the screensaver comes over it, and what was
++  open would still be there the next time you look."""
++  screen = gui_app.get_active_widget()
++  if not ui_state.ignition and isinstance(screen, DriveRecap | ParkedCard):
++    gui_app.pop_widget()
++
++
++def show_parked_screens(on_home: bool, on_road: bool = False) -> None:
 +  """Call this from the main screen only: that does not run while a dialog is open over it."""
 +  _draw_route()
++  if on_road and not ui_state.is_body:
++    _show_recap_in_park()
 +  if not on_home or ui_state.driving_view or ui_state.is_body:
 +    return
 +  # with the car on, the last drive is over and done with. What is new can still be read, until you leave park
@@ -1769,10 +1822,10 @@ index 0000000..2e6a18f
 +    cloudlog.exception("could not show the last five weeks")
 diff --git a/openpilot/selfdrive/ui/sunnypilot/layouts/settings/pixelpilot.py b/openpilot/selfdrive/ui/sunnypilot/layouts/settings/pixelpilot.py
 new file mode 100644
-index 0000000..0f6e3b5
+index 0000000..a6b50fb
 --- /dev/null
 +++ b/openpilot/selfdrive/ui/sunnypilot/layouts/settings/pixelpilot.py
-@@ -0,0 +1,72 @@
+@@ -0,0 +1,74 @@
 +"""
 +Copyright (c) 2021-, sunnypilot, and a number of other contributors.
 +
@@ -1802,6 +1855,8 @@ index 0000000..0f6e3b5
 +  (Option.HOME, tr_noop("Pixel Home Screen"), tr_noop("The scenery, your week, your last drive and your bests. Off brings back sunnypilot's home screen.")),
 +  (Option.BOOT, tr_noop("Boot Scene"), tr_noop("A few seconds of the season outside when the device starts.")),
 +  (Option.RECAP, tr_noop("Recap After a Drive"), tr_noop("Comes up when you park. Without it, you can still tap Last drive on the pixel home screen.")),
++  (Option.PARK_RECAP, tr_noop("Recap While in Park"),
++   tr_noop("Also after 30 seconds in park with the car on, then the home screen until you leave park. Needs Recap After a Drive.")),
 +  (Option.PARK, tr_noop("Home Screen Until You Leave Park"),
 +   tr_noop("With the car on, the camera waits until you leave park. To see it sooner, tap the round button at the bottom left.")),
 +  (Option.GAP, tr_noop("Following Gap"), tr_noop("A line behind the car ahead while you drive, with the seconds when the gap gets short.")),
@@ -1919,7 +1974,7 @@ index d768334..dfe3575 100644
      start_y = int(rect.y) + METRIC_START_Y
 diff --git a/openpilot/selfdrive/ui/sunnypilot/layouts/whats_new.py b/openpilot/selfdrive/ui/sunnypilot/layouts/whats_new.py
 new file mode 100644
-index 0000000..8784796
+index 0000000..27bb4b9
 --- /dev/null
 +++ b/openpilot/selfdrive/ui/sunnypilot/layouts/whats_new.py
 @@ -0,0 +1,61 @@
@@ -1942,12 +1997,12 @@ index 0000000..8784796
 +from openpilot.system.ui.sunnypilot.widgets.pixels import CORAL, GOLD, block, color, mix
 +from openpilot.system.ui.sunnypilot.widgets.wordmark import COLUMNS, draw_wordmark
 +
-+NUMBER = 3
++NUMBER = 4
 +NEWS = (
-+  (tr_noop("Home stays up while you are in park"), tr_noop("The camera comes up when you leave park.")),
-+  (tr_noop("See the camera sooner"), tr_noop("In park, tap the round button at the bottom left.")),
-+  (tr_noop("Rather have the camera at once?"), tr_noop("Switch this off in Settings, then PixelPilot.")),
-+  (tr_noop("Your car got new wheels"), tr_noop("And its roof has the color you picked.")),
++  (tr_noop("A recap while you wait in park"), tr_noop("It comes up after 30 seconds with the car on.")),
++  (tr_noop("The recap closes by itself"), tr_noop("The last page used to stay on the screen.")),
++  (tr_noop("See when an update is waiting"), tr_noop("In Settings, Software. FINISH gets it ready.")),
++  (tr_noop("Rather not have the recap in park?"), tr_noop("Switch it off in Settings, then PixelPilot.")),
 +)
 +READ_AFTER = 8.0  # seconds on the screen. Then it does not come back, also when you did not touch it
 +LOGO = 9
@@ -2427,10 +2482,10 @@ index 0000000..c28e25a
 +    assert (THURSDAY + 3 * DAY - (monday - 28 * DAY)).days < KEEP_DAYS  # none of them has been thrown away yet
 diff --git a/openpilot/selfdrive/ui/sunnypilot/tests/test_drive_memory.py b/openpilot/selfdrive/ui/sunnypilot/tests/test_drive_memory.py
 new file mode 100644
-index 0000000..98decbf
+index 0000000..6dc64bb
 --- /dev/null
 +++ b/openpilot/selfdrive/ui/sunnypilot/tests/test_drive_memory.py
-@@ -0,0 +1,171 @@
+@@ -0,0 +1,219 @@
 +"""
 +Copyright (c) 2021-, sunnypilot, and a number of other contributors.
 +
@@ -2500,6 +2555,54 @@ index 0000000..98decbf
 +    memory = DriveMemory(self.path)
 +    end = self.drive(memory, 20, speed=2.0)
 +    assert memory.take_finished(end) is None and memory.last is None and not os.path.exists(self.path)
++
++  def go(self, memory: DriveMemory, start: int, seconds: int, speed: float = 20.0) -> int:
++    """Part of a drive. The car stays on."""
++    self.state.started = self.state.ignition = True
++    self.state.sm["carState"].vEgo = speed
++    for i in range(seconds + 1):
++      memory.update(self.state, start + i)
++    return start + seconds
++
++  def turn_off(self, memory: DriveMemory, now: float) -> None:
++    self.state.started = self.state.ignition = False
++    memory.update(self.state, now)
++    assert not memory.failed
++
++  def test_a_recap_on_the_way(self):
++    memory = DriveMemory(self.path)
++    self.drive(memory, 600)
++    memory.take_finished(601)
++    before, total = memory.log.dump(), memory.log.total
++    now = self.go(memory, 1000, 600)
++    drive, saved = memory.take_so_far(self.state)
++    self.assertAlmostEqual(drive.distance, 12000)
++    assert saved.week.drives == 2 and saved.week.distance == 24000
++    assert memory.log.dump() == before and memory.log.total == total  # nothing is added yet
++    assert memory.take_so_far(self.state) is None  # once
++    now = self.go(memory, now, 300)
++    self.assertAlmostEqual(drive.distance, 12000)  # it is a copy
++    self.assertAlmostEqual(memory.take_so_far(self.state)[0].distance, 18000)  # further on, there is more to tell
++    self.turn_off(memory, now + 1)
++    assert memory.take_finished(now + 1) is None  # you have just seen it
++    self.assertAlmostEqual(memory.recent[0].distance, 18000)
++    assert memory.log.drives == 2 and DriveMemory(self.path).last == memory.last  # but it counts
++
++  def test_a_recap_at_the_end_when_you_drove_on(self):
++    memory = DriveMemory(self.path)
++    now = self.go(memory, 0, 600)
++    assert memory.take_so_far(self.state) is not None
++    now = self.go(memory, now, 60)
++    self.turn_off(memory, now + 1)
++    assert memory.take_finished(now + 1) is not None
++    self.drive(memory, 100, start=now + 100)  # the next drive begins from nothing
++    assert memory.take_finished(now + 201) is not None
++
++  def test_no_recap_on_the_way_of_next_to_nothing(self):
++    memory = DriveMemory(self.path)
++    assert memory.take_so_far(self.state) is None
++    self.go(memory, 0, 10)
++    assert memory.take_so_far(self.state) is None
 +
 +  def test_no_recap_long_after(self):
 +    memory = DriveMemory(self.path)
@@ -3068,10 +3171,10 @@ index 0000000..a88d166
 +    self.assertEqual([Milestone(Kind.DRIVEN, n, False).next for n in (100, 1000, 10000, 15000)], [250, 2500, 15000, 20000])
 diff --git a/openpilot/selfdrive/ui/sunnypilot/tests/test_park_wait.py b/openpilot/selfdrive/ui/sunnypilot/tests/test_park_wait.py
 new file mode 100644
-index 0000000..141f5e2
+index 0000000..286be6a
 --- /dev/null
 +++ b/openpilot/selfdrive/ui/sunnypilot/tests/test_park_wait.py
-@@ -0,0 +1,137 @@
+@@ -0,0 +1,182 @@
 +"""
 +Copyright (c) 2021-, sunnypilot, and a number of other contributors.
 +
@@ -3168,6 +3271,51 @@ index 0000000..141f5e2
 +    self.start()
 +    self.wait.show_driving(self.now)
 +    self.assertFalse(self.run_for(5))
++
++  def back_in_park(self) -> None:
++    self.start()
++    self.car.gearShifter = Gear.drive
++    self.assertFalse(self.run_for(60))
++    self.assertEqual(self.wait.parked_for(self.now), 0)
++    self.car.gearShifter = Gear.park
++
++  def test_counts_the_time_back_in_park(self):
++    self.back_in_park()
++    self.run_for(30)
++    self.assertAlmostEqual(self.wait.parked_for(self.now), 30, delta=0.1)
++    for name, change in {"moves": lambda: setattr(self.car, "vEgo", 1.0), "leaves park": lambda: setattr(self.car, "gearShifter", Gear.reverse),
++                         "a message": lambda: self.message("doorOpen/noEntry"), "silent": lambda: self.talks.clear(),
++                         "broken": lambda: self.sm.pop("carState"), "car off": lambda: setattr(self.ui, "started", False)}.items():
++      with self.subTest(name):
++        self.setUp()
++        self.back_in_park()
++        self.run_for(20)
++        change()
++        self.run_for(3.2)
++        self.assertEqual(self.wait.parked_for(self.now), 0)
++
++  def test_rests_until_you_leave_park_also_with_the_option_off(self):
++    for on in (True, False):
++      for change in (lambda: setattr(self.car, "gearShifter", Gear.drive), lambda: self.message("doorOpen/noEntry"), lambda: self.wait.show_driving(self.now)):
++        self.setUp()
++        self.back_in_park()
++        self.on = on
++        self.run_for(30)
++        self.wait.rest()
++        self.assertTrue(self.run_for(300))
++        self.assertEqual(self.wait.parked_for(self.now), 0)
++        change()
++        self.assertFalse(self.run_for(0.05))
++        self.assertFalse(self.wait.greeting(self.now))  # you had that one at the start
++
++  def test_resting_ends_with_the_car_off(self):
++    self.back_in_park()
++    self.run_for(30)
++    self.wait.rest()
++    self.on = self.ui.started = False
++    self.assertFalse(self.run_for(0.05))
++    self.ui.started = True
++    self.assertFalse(self.run_for(0.05))
 +
 +  def greeting_lasts(self, seconds: float) -> float:
 +    shown = 0
@@ -3814,6 +3962,118 @@ index 0000000..7505bcf
 +
 +if __name__ == "__main__":
 +  unittest.main()
+diff --git a/openpilot/selfdrive/ui/sunnypilot/tests/test_update_waiting.py b/openpilot/selfdrive/ui/sunnypilot/tests/test_update_waiting.py
+new file mode 100644
+index 0000000..fb832e9
+--- /dev/null
++++ b/openpilot/selfdrive/ui/sunnypilot/tests/test_update_waiting.py
+@@ -0,0 +1,106 @@
++"""
++Copyright (c) 2021-, sunnypilot, and a number of other contributors.
++
++This file is part of sunnypilot and is licensed under the MIT License.
++See the LICENSE.md file in the root directory for more details.
++"""
++import os
++import subprocess
++import tempfile
++import unittest
++from unittest.mock import MagicMock, patch
++
++from openpilot.selfdrive.ui.layouts.settings import software
++from openpilot.sunnypilot.selfdrive.ui import update_waiting as w
++
++HAVE = "1" * 40
++
++
++class TestUpdateWaiting(unittest.TestCase):
++  def setUp(self):
++    folder = tempfile.TemporaryDirectory()
++    self.addCleanup(folder.cleanup)
++    self.download = os.path.join(folder.name, "finalized")
++    changed = patch.dict(os.environ, {"UPDATER_STAGING_ROOT": folder.name})
++    changed.start()
++    self.addCleanup(changed.stop)
++
++  def git(self, *command: str) -> str:
++    who = ("-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false")
++    return subprocess.run(["git", *who, *command], cwd=self.download, check=True, capture_output=True, text=True).stdout.strip()
++
++  def make_download(self) -> str:
++    os.makedirs(self.download)
++    self.git("init", "-q")
++    self.git("checkout", "-q", "-b", "pixelpilot")
++    self.git("commit", "-q", "--allow-empty", "-m", "new")
++    return self.git("rev-parse", "HEAD")
++
++  def test_a_download_you_do_not_have(self):
++    commit = self.make_download()
++    self.assertEqual(w.read_head(self.download), ("pixelpilot", commit))
++    self.assertTrue(w.UpdateWaiting()("pixelpilot", HAVE))
++    self.assertFalse(w.UpdateWaiting()("pixelpilot", commit))  # you have it
++    self.assertFalse(w.UpdateWaiting()("staging", HAVE))  # you chose another branch since
++    self.assertFalse(w.UpdateWaiting()("pixelpilot", ""))
++    self.assertFalse(w.UpdateWaiting()("", HAVE))
++
++  def test_after_git_tidied_up(self):
++    commit = self.make_download()
++    self.git("pack-refs", "--all")
++    self.assertFalse(os.path.exists(os.path.join(self.download, ".git/refs/heads/pixelpilot")))
++    self.assertEqual(w.read_head(self.download), ("pixelpilot", commit))
++
++  def test_nothing_or_nonsense(self):
++    self.assertFalse(w.UpdateWaiting()("pixelpilot", HAVE))
++    os.makedirs(os.path.join(self.download, ".git"))
++    for head in (b"", b"\xff\xfe", b"ref: refs/heads/pixelpilot\n", HAVE.encode()):
++      with open(os.path.join(self.download, ".git/HEAD"), "wb") as f:
++        f.write(head)
++      self.assertFalse(w.UpdateWaiting()("pixelpilot", HAVE), head)
++
++  def test_looks_now_and_then(self):
++    waiting = w.UpdateWaiting()
++    with patch.object(w, "read_head", return_value=("pixelpilot", "2" * 40)) as read, patch.object(w, "time") as clock:
++      for now, looks in ((10., 1), (10.1, 1), (11.9, 1), (12., 2)):
++        clock.monotonic.return_value = now
++        self.assertTrue(waiting("pixelpilot", HAVE))
++        self.assertEqual(read.call_count, looks)
++
++
++class TestSoftwareSettings(unittest.TestCase):
++  """What the row says, and what a tap on its button asks the updater for."""
++  def row(self, waiting: bool = True, **params) -> tuple[str, str, str]:
++    values = {"UpdaterTargetBranch": "pixelpilot", "GitCommit": HAVE, "UpdaterState": "idle"} | params
++    stored = MagicMock()
++    stored.get.side_effect = values.get
++    stored.get_bool.side_effect = lambda key: bool(values.get(key))
++    state = MagicMock(params=stored)
++    state.is_onroad.return_value, state.is_offroad.return_value = False, True
++    with patch.object(software, "ui_state", state), patch.object(software, "update_waiting", return_value=waiting), \
++         patch.object(software, "subprocess") as process:
++      layout = software.SoftwareLayout.__new__(software.SoftwareLayout)  # without a window, so without its widgets
++      layout._waiting_for_updater, layout._waiting_start_ts = False, 0.
++      layout._onroad_label, layout._version_item, layout._branch_btn, layout._install_btn = (MagicMock() for _ in range(4))
++      layout._download_btn = MagicMock()
++      button = layout._download_btn.action_item
++      button.set_text.side_effect = lambda text: setattr(button, "text", text)
++      layout._update_state()
++      said = button.set_value.call_args[0][0], button.text
++      layout._on_download_update()
++    return *said, "fetch" if "SIGHUP" in process.run.call_args[0][0] else "check"
++
++  def test_waiting(self):
++    self.assertEqual(self.row(NetworkMetered=True), ("downloaded, waiting for Wi-Fi", "FINISH", "fetch"))
++    self.assertEqual(self.row(), ("downloaded, not ready yet", "FINISH", "fetch"))
++
++  def test_as_before(self):
++    never = ("up to date, last checked never", "CHECK", "check")
++    self.assertEqual(self.row(waiting=False), never)
++    self.assertEqual(self.row(UpdateAvailable=True), never)  # INSTALL is right below it
++    self.assertEqual(self.row(UpdaterFetchAvailable=True), ("update available", "DOWNLOAD", "fetch"))
++    self.assertEqual(self.row(UpdateFailedCount=1), ("failed to check for update", "CHECK", "check"))
++
++
++if __name__ == "__main__":
++  unittest.main()
 diff --git a/openpilot/selfdrive/ui/sunnypilot/tests/test_wordmark.py b/openpilot/selfdrive/ui/sunnypilot/tests/test_wordmark.py
 new file mode 100644
 index 0000000..e0946cc
@@ -4188,10 +4448,10 @@ index 0000000..b522af5
 +                sum(day.steered for day in days) / moving if moving > 0 else 0.0)
 diff --git a/openpilot/sunnypilot/selfdrive/ui/drive_memory.py b/openpilot/sunnypilot/selfdrive/ui/drive_memory.py
 new file mode 100644
-index 0000000..5045bbf
+index 0000000..336724a
 --- /dev/null
 +++ b/openpilot/sunnypilot/selfdrive/ui/drive_memory.py
-@@ -0,0 +1,207 @@
+@@ -0,0 +1,224 @@
 +"""
 +Copyright (c) 2021-, sunnypilot, and a number of other contributors.
 +
@@ -4204,6 +4464,7 @@ index 0000000..5045bbf
 +file has daily totals, your bests, and the numbers and speed line of the last drive. No places and no times of day. Nothing
 +uploads it.
 +"""
++import copy
 +import datetime
 +import json
 +import math
@@ -4296,6 +4557,7 @@ index 0000000..5045bbf
 +    self._path = path or file_path()
 +    self._place_time = float("-inf")
 +    self._finished: tuple[float, Drive, Saved] | None = None
++    self._told = 0.0  # how far this drive was when you saw the recap in park
 +    self._load()
 +
 +  def _load(self) -> None:
@@ -4365,8 +4627,12 @@ index 0000000..5045bbf
 +        self.tracker.add_place(now, sm[source].latitude, sm[source].longitude, sm[source].horizontalAccuracy)
 +
 +    drive = self.tracker.take_finished()
-+    if drive is not None and drive.distance >= SHORTEST_DRIVE:
-+      self._finish(drive, now, today(ui_state.params), ui_state.is_metric)
++    if drive is not None:
++      seen, self._told = self._told, 0.0
++      if drive.distance >= SHORTEST_DRIVE:
++        self._finish(drive, now, today(ui_state.params), ui_state.is_metric)
++        if drive.distance - seen < SHORTEST_DRIVE:  # you saw all of it in park
++          self._finished = None
 +
 +  def _finish(self, drive: Drive, now: float, day: datetime.date | None, is_metric: bool = False) -> None:
 +    before = self.log.total
@@ -4393,6 +4659,17 @@ index 0000000..5045bbf
 +        done = False
 +    return done
 +
++  def take_so_far(self, ui_state) -> tuple[Drive, Saved] | None:
++    """The drive you are on, for a recap in park. Once, until you have driven on. Nothing is saved: that is for the end of the drive."""
++    drive = self.tracker.so_far
++    if self.failed or drive is None or drive.distance - self._told < SHORTEST_DRIVE:
++      return None
++    self._told = drive.distance
++    drive, log = copy.deepcopy(drive), copy.deepcopy(self.log)
++    before = log.total
++    saved = log.add(drive, today(ui_state.params))
++    return drive, replace(saved, milestone=new_milestone(before, log.total, ui_state.is_metric))
++
 +  def take_finished(self, now: float | None = None) -> tuple[Drive, Saved] | None:
 +    """The drive that just ended, once."""
 +    finished, self._finished = self._finished, None
@@ -4401,10 +4678,10 @@ index 0000000..5045bbf
 +    return finished[1], finished[2]
 diff --git a/openpilot/sunnypilot/selfdrive/ui/drive_tracker.py b/openpilot/sunnypilot/selfdrive/ui/drive_tracker.py
 new file mode 100644
-index 0000000..b71fbd6
+index 0000000..b94fcb4
 --- /dev/null
 +++ b/openpilot/sunnypilot/selfdrive/ui/drive_tracker.py
-@@ -0,0 +1,178 @@
+@@ -0,0 +1,183 @@
 +"""
 +Copyright (c) 2021-, sunnypilot, and a number of other contributors.
 +
@@ -4578,6 +4855,11 @@ index 0000000..b71fbd6
 +  def add_new_state(self, code: str) -> None:
 +    if self._drive is not None:
 +      self._drive.new_states.append(code)
++
++  @property
++  def so_far(self) -> Drive | None:
++    """The drive you are on. It goes on changing."""
++    return self._drive
 +
 +  def take_finished(self) -> Drive | None:
 +    """The drive that just ended, once."""
@@ -4797,10 +5079,10 @@ index 0000000..2f7c6a9
 +  return found
 diff --git a/openpilot/sunnypilot/selfdrive/ui/park_wait.py b/openpilot/sunnypilot/selfdrive/ui/park_wait.py
 new file mode 100644
-index 0000000..936ad58
+index 0000000..d044ec6
 --- /dev/null
 +++ b/openpilot/sunnypilot/selfdrive/ui/park_wait.py
-@@ -0,0 +1,99 @@
+@@ -0,0 +1,122 @@
 +"""
 +Copyright (c) 2021-, sunnypilot, and a number of other contributors.
 +
@@ -4812,6 +5094,9 @@ index 0000000..936ad58
 +
 +Whatever is not plainly a car waiting in park brings the driving view, and it then stays for the rest of the drive. So does
 +every message, but for the greeting at the start and the one about calibrating, which is there for as long as you are parked.
++
++It also knows how long you have been back in park during a drive, for the recap that comes up then. From there on it is as at
++the start: the home screen, until the car leaves park or there is something to tell.
 +"""
 +import time
 +
@@ -4837,6 +5122,8 @@ index 0000000..936ad58
 +    self._greeted = False  # there was a greeting, and you did not see it
 +    self._left: float | None = None
 +    self._greeting_since: float | None = None
++    self._parked_since: float | None = None
++    self._resting = False  # waiting again during a drive, also with the option off
 +
 +  def update(self, ui_state, now: float | None = None) -> None:
 +    now = time.monotonic() if now is None else now
@@ -4845,22 +5132,29 @@ index 0000000..936ad58
 +    except Exception:
 +      if self.waiting:
 +        cloudlog.exception("park wait: showing the driving view after an error")
-+      self.waiting = False
++      self.waiting = self._resting = False
++      self._parked_since = None
 +
 +  def _update(self, ui_state, now: float) -> None:
 +    if not ui_state.started:
-+      self.waiting = self._started = self._greeted = False
-+      self._left = self._greeting_since = None
++      self.waiting = self._started = self._greeted = self._resting = False
++      self._left = self._greeting_since = self._parked_since = None
 +      return
 +    if not self._started:
 +      self._started, self._since = True, now
 +      self.waiting = ui_state.pixel_options.on(Option.PARK)
 +    if not self.waiting:
++      parked = ui_state.received_since_started("carState") and ui_state.sm["carState"].gearShifter == Gear.park and not self._must_show(ui_state, now)
++      if not parked:
++        self._parked_since = None
++      elif self._parked_since is None:
++        self._parked_since = now
 +      return
 +    ss = ui_state.sm["selfdriveState"]
 +    greeting = ui_state.received_since_started("selfdriveState") and ss.alertType.startswith(GREETINGS)
 +    self._greeted |= greeting
-+    if not ui_state.pixel_options.on(Option.PARK) or self._must_show(ui_state, now):
++    wanted = self._resting or ui_state.pixel_options.on(Option.PARK)
++    if not wanted or self._must_show(ui_state, now):
 +      self.show_driving(now)
 +      self._greeted &= not greeting  # you see it now
 +
@@ -4888,8 +5182,19 @@ index 0000000..936ad58
 +
 +  def show_driving(self, now: float | None = None) -> None:
 +    if self.waiting:
-+      self.waiting = False
++      self.waiting = self._resting = False
 +      self._left = time.monotonic() if now is None else now
++
++  def parked_for(self, now: float | None = None) -> float:
++    """Seconds that the driving view has been up in park, with nothing to tell."""
++    if self._parked_since is None:
++      return 0.0
++    return (time.monotonic() if now is None else now) - self._parked_since
++
++  def rest(self) -> None:
++    """Back to the home screen, until the car leaves park."""
++    self.waiting = self._resting = True
++    self._parked_since = None
 +
 +  def greeting(self, now: float | None = None) -> bool:
 +    """Is it time for the greeting that came while you saw the home screen? Ask only when there is no other message."""
@@ -4902,10 +5207,10 @@ index 0000000..936ad58
 +    return self._greeted
 diff --git a/openpilot/sunnypilot/selfdrive/ui/pixel_options.py b/openpilot/sunnypilot/selfdrive/ui/pixel_options.py
 new file mode 100644
-index 0000000..7b68664
+index 0000000..4b33311
 --- /dev/null
 +++ b/openpilot/sunnypilot/selfdrive/ui/pixel_options.py
-@@ -0,0 +1,97 @@
+@@ -0,0 +1,98 @@
 +"""
 +Copyright (c) 2021-, sunnypilot, and a number of other contributors.
 +
@@ -4933,6 +5238,7 @@ index 0000000..7b68664
 +  HOME = "home"
 +  BOOT = "boot"
 +  RECAP = "recap"
++  PARK_RECAP = "park_recap"
 +  PARK = "park"
 +  GAP = "gap"
 +  SLOWDOWN = "slowdown"
@@ -5359,10 +5665,10 @@ index 0000000..c097520
 +            self._behind_a_car > CAR_AHEAD_SHARE * self._crawled)
 diff --git a/openpilot/sunnypilot/selfdrive/ui/update_notes.py b/openpilot/sunnypilot/selfdrive/ui/update_notes.py
 new file mode 100644
-index 0000000..7d1bbac
+index 0000000..871289a
 --- /dev/null
 +++ b/openpilot/sunnypilot/selfdrive/ui/update_notes.py
-@@ -0,0 +1,92 @@
+@@ -0,0 +1,94 @@
 +"""
 +Copyright (c) 2021-, sunnypilot, and a number of other contributors.
 +
@@ -5384,6 +5690,8 @@ index 0000000..7d1bbac
 +from openpilot.common.swaglog import cloudlog
 +
 +NOTES = (
++  (3, ("A recap after 30 seconds in park with the car on", "The last page of the recap closes by itself",
++       "Settings, Software says when a downloaded update is waiting", "FINISH gets it ready without Wi-Fi")),
 +  (2, ("The home screen stays up until you leave park", "The boot scene also shows when the car is already on")),
 +  (1, ("The roof matches the color of your car", "New five-spoke wheels", "Update notes that are about PixelPilot")),
 +)
@@ -5455,6 +5763,83 @@ index 0000000..7d1bbac
 +
 +
 +update_notes = UpdateNotes()
+diff --git a/openpilot/sunnypilot/selfdrive/ui/update_waiting.py b/openpilot/sunnypilot/selfdrive/ui/update_waiting.py
+new file mode 100644
+index 0000000..dbe8050
+--- /dev/null
++++ b/openpilot/sunnypilot/selfdrive/ui/update_waiting.py
+@@ -0,0 +1,71 @@
++"""
++Copyright (c) 2021-, sunnypilot, and a number of other contributors.
++
++This file is part of sunnypilot and is licensed under the MIT License.
++See the LICENSE.md file in the root directory for more details.
++
++An update that was downloaded, but cannot be installed yet. The updater forgets that its download is ready each time it
++starts, which is after every drive, and only makes it ready again when it may use the network freely. On a metered one it
++does not, and the software settings said "up to date" with a new version lying there.
++"""
++import os
++import time
++
++from openpilot.common.swaglog import cloudlog
++from openpilot.sunnypilot.selfdrive.ui.update_notes import downloaded_update
++
++LOOK_EVERY = 2.  # seconds
++BRANCH = "ref: refs/heads/"
++
++
++def read_head(folder: str) -> tuple[str, str]:
++  """The branch and commit of a git folder, without starting git."""
++  git = os.path.join(folder, ".git")
++  with open(os.path.join(git, "HEAD"), encoding="utf-8") as f:
++    head = f.read().strip()
++  if not head.startswith(BRANCH):
++    return "", head
++  branch = head.removeprefix(BRANCH)
++  ref = f"refs/heads/{branch}"
++  try:
++    with open(os.path.join(git, ref), encoding="utf-8") as f:
++      return branch, f.read().strip()
++  except FileNotFoundError:  # git tidied up
++    with open(os.path.join(git, "packed-refs"), encoding="utf-8") as f:
++      for line in f:
++        commit, _, name = line.strip().partition(" ")
++        if name == ref:
++          return branch, commit
++  return branch, ""
++
++
++class UpdateWaiting:
++  """Asked for every frame, so it only looks now and then."""
++  def __init__(self):
++    self._asked: tuple[str, str] | None = None
++    self._looked = 0.
++    self._waiting = False
++
++  def __call__(self, branch: str, commit: str) -> bool:
++    """Is there a download for this branch, other than the commit you have? Ask when the updater says none is ready."""
++    now = time.monotonic()
++    if self._asked != (branch, commit) or now - self._looked >= LOOK_EVERY:
++      self._asked, self._looked = (branch, commit), now
++      self._waiting = self._look(branch, commit)
++    return self._waiting
++
++  @staticmethod
++  def _look(branch: str, commit: str) -> bool:
++    if not branch or not commit:
++      return False
++    try:
++      there, downloaded = read_head(downloaded_update())
++    except FileNotFoundError:  # nothing was downloaded
++      return False
++    except Exception:
++      cloudlog.exception("update waiting: could not read the download")
++      return False
++    return there == branch and bool(downloaded) and downloaded != commit
++
++
++update_waiting = UpdateWaiting()
 diff --git a/openpilot/system/ui/sunnypilot/widgets/big_canvas.py b/openpilot/system/ui/sunnypilot/widgets/big_canvas.py
 new file mode 100644
 index 0000000..ec6e14d

@@ -38,7 +38,10 @@ with OpenpilotPrefix():
     def __getitem__(s,k): return NS(vEgo=20.,vEgoCluster=20.,aEgo=0.) if k=="carState" else sm[k]
     valid=dict.fromkeys(sm.data,False); recv_time=sm.recv_time; logMonoTime=sm.logMonoTime
   now=real()
+  def skip(sec):  # as run, in bigger steps
+    for _ in range(int(sec*2)): next(it); T[0]+=.5
   def drive():
+    now=real()  # a recap only comes up right after the drive
     st=NS(sm=LiveSM(),started=True,ignition=True,params=ui_state.params,is_metric=False,status=NS(value="engaged"),received_since_started=lambda _:True)
     for i in range(601): mem.update(st, now-601+i)
     st.started=st.ignition=False; mem.update(st, now); assert not mem.failed
@@ -95,6 +98,30 @@ with OpenpilotPrefix():
       leave(); assert top()=="MainLayout" and main._current_mode==M.MainState.ONROAD and not main._sidebar.is_visible and not pw.waiting
       ui_state.ignition=ui_state.started=False; run(.1); assert main._current_mode==M.MainState.HOME
   print("home stays up until you leave park")
+  # back in park during a drive: the recap comes up by itself, once, and leaves with the first thing you have to see
+  onroad=lambda: main._current_mode==M.MainState.ONROAD
+  st=NS(sm=LiveSM(),started=True,ignition=True,params=P,is_metric=False,status=NS(value="engaged"),received_since_started=lambda _:True); clock=[now+5000]
+  def go():
+    for i in range(601): clock[0]+=1; mem.update(st,clock[0])
+  parked=mock.patch.object(type(pw),"parked_for",side_effect=lambda: 0. if pw.waiting else parked_since[0])
+  with mock.patch.object(road,"_render"), parked:
+    ui_state.ignition=ui_state.started=True; pw.waiting=False; parked_since=[29.]; go(); run(.2); assert top()=="MainLayout" and onroad()
+    parked_since[0]=31.; opt.set(Option.PARK_RECAP,False); run(.2); assert top()=="MainLayout" and onroad(); opt.set(Option.PARK_RECAP,True)
+    main._current_mode=M.MainState.SETTINGS; run(.2); assert top()=="MainLayout"; main._current_mode=M.MainState.ONROAD
+    run(.1); assert top()=="DriveRecap" and pw.waiting, top(); r=gui_app.get_active_widget(); run(8); assert top()=="DriveRecap"
+    pw.show_driving(); run(.1); assert top()=="MainLayout" and onroad(); run(1); assert top()=="MainLayout"  # you left park
+    go(); run(.1); assert top()=="DriveRecap"; skip(60); assert top()=="MainLayout" and main._current_mode==M.MainState.HOME and pw.waiting; pw.show_driving(); run(.2); assert onroad()
+    go()
+    with mock.patch.object(ps,"DriveRecap",side_effect=RuntimeError("test")): run(.2); assert top()=="MainLayout" and onroad() and not pw.waiting
+    go(); run(.1); assert top()=="DriveRecap"  # the car goes off while it plays: it plays on, and does not come again
+    ui_state.ignition=ui_state.started=st.started=st.ignition=False; pw.waiting=False; mem.update(st,clock[0]+1); run(8); assert top()=="DriveRecap"; skip(50); assert top()=="MainLayout" and not onroad(); run(.2); assert top()=="MainLayout"
+  print("a recap in park with the car on, then home until you leave park")
+  # nobody touches it: the last page leaves by itself, and what is open is gone before the screensaver
+  timeout=lambda: ([f() for f in device._interactive_timeout_callbacks], run(.1))
+  drive(); run(.2); assert top()=="DriveRecap"; skip(60); assert top()=="MainLayout"; print("the recap closes by itself")
+  for show,name in ((ps.show_five_weeks,"FiveWeeks"),(ps.show_last_recap,"DriveRecap"),(ps.show_whats_new,"WhatsNew")):
+    show(); run(.2); ui_state.ignition=True; run(.1); timeout(); assert top()==name,(name,top()); ui_state.ignition=False; run(.1); timeout(); assert top()=="MainLayout",(name,top())
+  timeout(); assert top()=="MainLayout"; print("nothing waits behind the screensaver")
   ps.show_car_color(); run(.2); assert top()=="CarColor"; c=gui_app.get_active_widget()
   for name in list(c.swatches): press(c.swatches[name]); assert opt.car_color==name and top()=="CarColor"
   press(c.done); assert top()=="MainLayout"; print("every car color can be picked")

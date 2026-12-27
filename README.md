@@ -54,7 +54,9 @@ With sunnypilot's screensaver switched on, your car drives across a black screen
 ![The screensaver](images/screensaver.png)
 
 ### A recap when you park
-Your numbers, the shape of your route, your week, and how smooth the drive was. Tap to skip ahead. It closes by itself when you start the car.
+Your numbers, the shape of your route, your week, and how smooth the drive was. Tap to skip ahead. It closes by itself after the last page, or when you start the car.
+
+It also comes up after 30 seconds in park with the car on, with the drive so far. Then you are on the home screen until you leave park, which brings the camera right back. So does a message from sunnypilot. If you switch the car off without driving on, it does not come up again.
 
 | The car pulls over | Your numbers |
 |:---:|:---:|
@@ -100,7 +102,7 @@ The home screen says "Update failed" or "Device overheated" instead of only coun
 These are information, not warnings. They make no sound, and nothing uses them to drive.
 
 ### Make it yours
-**Settings → PixelPilot** is where you pick the car's color, add your birthday and erase your drive data. It also has a switch for the home screen, boot scene, recap, home until you leave park, following gap, slowdown notes and traffic timer. After an update with something new, a short card tells you what changed. You can open it again from there.
+**Settings → PixelPilot** is where you pick the car's color, add your birthday and erase your drive data. It also has a switch for the home screen, boot scene, recap, recap while in park, home until you leave park, following gap, slowdown notes and traffic timer. After an update with something new, a short card tells you what changed. You can open it again from there.
 
 ![The PixelPilot settings](images/settings.png)
 
@@ -135,6 +137,8 @@ When a drive starts, the screen says "PixelPilot" where sunnypilot shows an oran
 ## Updates
 
 Once a day, a job looks for a new sunnypilot `staging`. It adds these screens, runs the tests, and opens the real interface. Only if all of that passes is the new version published. Otherwise you stay on the last one that worked. [How that works](x3/README.md).
+
+When an update is downloaded but not ready to install, **Settings → Software** says so. Tap **FINISH** to get it ready, also without Wi-Fi, as long as the 3X is online.
 
 ## Your data
 
