@@ -4372,12 +4372,267 @@ index 0000000..58cb662
 +
 +if __name__ == "__main__":
 +  unittest.main()
+diff --git a/openpilot/selfdrive/ui/sunnypilot/tests/test_trip_settings.py b/openpilot/selfdrive/ui/sunnypilot/tests/test_trip_settings.py
+new file mode 100644
+index 0000000..80c6569
+--- /dev/null
++++ b/openpilot/selfdrive/ui/sunnypilot/tests/test_trip_settings.py
+@@ -0,0 +1,249 @@
++"""
++Copyright (c) 2021-, sunnypilot, and a number of other contributors.
++
++This file is part of sunnypilot and is licensed under the MIT License.
++See the LICENSE.md file in the root directory for more details.
++"""
++import json
++import subprocess
++import tempfile
++import unittest
++from unittest import mock
++
++from openpilot.common.params import Params, ParamKeyType
++from openpilot.selfdrive.ui.sunnypilot.tests.test_trip_upload import ROUTE, WithSite
++from openpilot.sunnypilot.selfdrive.ui import trip_settings
++from openpilot.sunnypilot.selfdrive.ui.trip_settings import DRIVING, LOOKS, Settings, allows, items_of, schema
++from openpilot.sunnypilot.selfdrive.ui.trip_upload import Remote
++from openpilot.sunnypilot.sunnylink.athena.params_guard import BLOCKED_PARAMS
++
++CAPS = {"has_longitudinal_control": False, "has_icbm": True, "icbm_available": True, "torque_allowed": True, "brand": "hyundai", "pcm_cruise": True,
++        "has_bsm": True, "device_type": "tizi", "hyundai_alpha_long_available": True}
++NOW = 1_790_000_000
++
++
++class TestLists(unittest.TestCase):
++  def test_sunnypilot_still_has_them(self):
++    self.assertEqual((LOOKS | DRIVING) - {item["key"] for _, _, item in items_of(schema())}, set())
++
++  def test_nothing_dangerous_is_on_them(self):
++    self.assertFalse(LOOKS & DRIVING)
++    never = BLOCKED_PARAMS | {"SshEnabled", "AdbEnabled", "JoystickDebugMode", "AlphaLongitudinalEnabled", "LateralManeuverMode", "LongitudinalManeuverMode",
++                              "OffroadMode", "DisableUpdates", "RecordFront", "RecordAudio", "EnableCopyparty", "EnableGithubRunner"}
++    self.assertFalse((LOOKS | DRIVING) & never)
++
++  def test_all_of_them_are_switches_or_numbers(self):
++    params = Params()
++    self.assertLessEqual({params.get_type(k) for k in LOOKS | DRIVING}, {ParamKeyType.BOOL, ParamKeyType.INT, ParamKeyType.FLOAT})
++
++  def test_the_level(self):
++    for word, level in (("view", "view"), ("driving", "driving"), (True, None), ("all", None), (None, None)):
++      self.assertEqual(trip_settings.level_of({"settings": word}), level)
++    self.assertIsNone(trip_settings.level_of({}))
++
++
++class TestRules(unittest.TestCase):
++  def test_kinds(self):
++    on, off = {"type": "capability", "field": "a", "equals": True}, {"type": "capability", "field": "b", "equals": True}
++    values = {"X": 2, "Y": True}
++    for rule, want in ((on, True), (off, False), ({"type": "not", "condition": off}, True), ({"type": "any", "conditions": [off, on]}, True),
++                       ({"type": "all", "conditions": [off, on]}, False), ({"type": "param", "key": "Y", "equals": True}, True),
++                       ({"type": "param_compare", "key": "X", "op": ">", "value": 1}, True),
++                       ({"type": "param_compare", "key": "Z", "op": ">", "value": 1}, False),
++                       ({"type": "param_compare", "key": "X", "op": "~", "value": 1}, False), ({"type": "something new"}, False), ({}, False),
++                       ({"type": "not", "condition": {"type": "something new"}}, False)):
++      self.assertEqual(allows([rule], {"a": True}, values.get), want, rule)
++    self.assertFalse(allows([{"type": "offroad_only"}], {}, values.get, parked=False))
++
++
++class WithParams(unittest.TestCase):
++  def setUp(self):
++    folder = tempfile.TemporaryDirectory()
++    self.addCleanup(folder.cleanup)
++    self.params, self.caps, self.parked = Params(folder.name), dict(CAPS), True
++
++  def settings(self, level="driving"):
++    return Settings(level, self.params, lambda: self.caps)
++
++  def ask(self, *changes, level="driving", age=5, state=None):
++    state = {} if state is None else state
++    ask = {"id": "1", "at": 1, "age": age, "changes": [dict(zip(("key", "to", "was"), c, strict=True)) for c in changes]}
++    done = self.settings(level).change(ask, state, lambda: self.parked, NOW)
++    return [r["why"] for r in state["done"]["results"]] if done else None
++
++
++class TestChanges(WithParams):
++  def test_levels(self):
++    looks, driving = ("RainbowMode", True, False), ("DisengageOnAccelerator", True, False)
++    self.assertEqual(self.ask(looks, driving, level="view"), ["locked", "locked"])
++    self.assertEqual(self.ask(looks, driving, level="looks"), [None, "locked"])
++    self.assertEqual((self.params.get_bool("RainbowMode"), self.params.get_bool("DisengageOnAccelerator")), (True, False))
++    self.assertEqual(self.ask(driving), [None])
++    self.assertTrue(self.params.get_bool("DisengageOnAccelerator"))
++
++  def test_what_is_on_no_list(self):
++    for key in ("SshEnabled", "GithubSshKeys", "DoReboot", "OffroadMode", "NeuralNetworkLateralControl", "NotASetting", "../x", ""):
++      self.assertEqual(self.ask((key, True, False)), ["locked"], key)
++
++  def test_only_values_that_are_offered(self):
++    for key, was, bad in (("AutoLaneChangeTimer", 3, (6, -2, 1.5, True, "1", None, float("nan"), float("inf"), 10**30)),
++                          ("RainbowMode", False, (1, "1", None, [])), ("SpeedLimitValueOffset", 0, (31, -31, .5)),
++                          ("BlinkerMinLateralControlSpeed", 20, (7, 256))):
++      for x in bad:
++        self.assertEqual(self.ask((key, x, was)), ["value"], (key, x))
++    self.assertEqual(self.ask(("AutoLaneChangeTimer", -1, self.settings().value("AutoLaneChangeTimer"))), [None])
++    self.assertEqual(self.params.get("AutoLaneChangeTimer"), -1)
++
++  def test_a_switch_that_is_kept_as_a_number(self):
++    key = "BlinkerPauseLateralControl"
++    self.assertEqual(self.params.get_type(key), ParamKeyType.INT)
++    self.assertIs(self.settings().value(key), False)
++    self.assertEqual(self.ask((key, 1, False), (key, True, False)), ["value", None])
++    self.assertEqual((self.params.get(key), self.params.get_bool(key), self.settings().value(key)), (1, True, True))
++
++  def test_every_setting_on_the_lists_can_be_changed(self):
++    """With all rules out of the way: each value that the page offers is taken, and is there afterwards."""
++    data = schema()
++    s = Settings("driving", self.params, lambda: self.caps, data)
++    for key in sorted(LOOKS | DRIVING):
++      item = s.items[key][2]
++      item["visibility"] = item["enablement"] = []
++      offered = [True, False] if item["widget"] == "toggle" else [o["value"] for o in item["options"]] if item.get("options") else [item["min"], item["max"]]
++      for x in offered:
++        with self.subTest(key=key, x=x):
++          self.assertIsNone(s.refusal(key, x, s.value(key)))
++          s.put(key, x)
++          self.assertEqual(s.value(key), x)
++
++  def test_sunnypilots_own_rules(self):
++    self.caps |= {"has_icbm": False}
++    self.assertEqual(self.ask(("SpeedLimitMode", 3, 1), ("SmartCruiseControlMap", True, False)), ["value", "rules"])
++    self.caps |= {"has_icbm": True}
++    self.assertEqual(self.ask(("SpeedLimitMode", 3, 1), ("SmartCruiseControlMap", True, False)), [None, None])
++    self.params.put_bool("NeuralNetworkLateralControl", True, block=True)
++    self.assertEqual(self.ask(("EnforceTorqueControl", True, False)), ["rules"])
++
++  def test_one_change_makes_the_next_possible(self):
++    pair = ("ScreenSaverEnabled", True, False), ("ScreenSaverTimeout", 120, self.settings().value("ScreenSaverTimeout"))
++    self.params.put_bool("ScreenSaverEnabled", False, block=True)
++    self.assertEqual(self.ask(*pair[::-1]), ["rules", None])
++    self.params.put_bool("ScreenSaverEnabled", False, block=True)
++    self.assertEqual(self.ask(*pair), [None, None])
++
++  def test_it_was_changed_on_the_3x(self):
++    self.params.put("AutoLaneChangeTimer", 0, block=True)
++    self.assertEqual(self.ask(("AutoLaneChangeTimer", 2, 3)), ["changed"])
++    self.assertEqual(self.params.get("AutoLaneChangeTimer"), 0)
++
++  def test_too_old(self):
++    for age in (trip_settings.TOO_OLD + 1, -5, None, "1"):
++      self.assertEqual(self.ask(("RainbowMode", True, False), age=age), ["old"])
++    self.assertFalse(self.params.get_bool("RainbowMode"))
++
++  def test_never_with_the_car_on(self):
++    self.parked = False
++    self.assertIsNone(self.ask(("RainbowMode", True, False)))
++    self.assertFalse(self.params.get_bool("RainbowMode"))
++
++  def test_starting_the_car_halfway(self):
++    s, state, looks = self.settings(), {}, iter((True, False))
++    ask = {"id": "1", "at": 1, "age": 1, "changes": [{"key": k, "to": True, "was": False} for k in ("RainbowMode", "RocketFuel")]}
++    self.params.put_bool("RocketFuel", False, block=True)
++    self.assertFalse(s.change(ask, state, lambda: next(looks), NOW))
++    self.assertEqual((self.params.get_bool("RainbowMode"), self.params.get_bool("RocketFuel"), "done" in state), (True, False, False))
++    self.assertTrue(s.change(ask, state, lambda: True, NOW))  # parked again
++    self.assertEqual([r["why"] for r in state["done"]["results"]], [None, None])
++    self.assertEqual(len(state["log"]), 2)  # each of them once
++
++  def test_the_report(self):
++    state = {}
++    self.ask(("RainbowMode", True, False), state=state)
++    report = json.loads(json.dumps(self.settings("looks").report(state)))
++    items = {i["key"]: i for i in report["items"]}
++    self.assertEqual((items["RainbowMode"]["value"], items["RainbowMode"]["can"], items["Mads"]["can"]), (True, "looks", None))
++    self.assertFalse(set(items) & {"SshEnabled", "AdbEnabled", "DisableUpdates"})
++    self.assertEqual(report["log"], [{"at": NOW, "key": "RainbowMode", "from": False, "to": True}])
++
++
++class TestRemote(WithSite):
++  def setUp(self):
++    super().setUp()
++    self.tasks, self.mark = [], 1
++
++  def remote(self, level="looks", run=None):
++    def answer(task):
++      self.tasks.append(task)
++      return {"level": task["level"], "done": {"id": task["ask"]["id"]} if task["ask"] else None}
++    self.site.settings["settings"] = level
++    worker = self.worker()
++    worker.remote = Remote(worker.uploader, lambda: self.now, run or answer, lambda: self.mark)
++    return worker
++
++  def later(self, worker):
++    self.now += 21
++    self.run_out(worker)
++
++  def test_only_when_something_changed(self):
++    worker = self.remote()
++    for _ in range(3):
++      self.later(worker)
++    self.assertEqual((len(self.tasks), json.loads(self.site.files["settings"])["level"]), (1, "looks"))
++    self.mark = 2
++    self.later(worker)
++    self.assertEqual(len(self.tasks), 2)
++    self.site.ask = {"id": "a", "at": 1, "age": 1, "changes": []}
++    self.later(worker)
++    self.later(worker)
++    self.assertEqual([t["ask"] and t["ask"]["id"] for t in self.tasks], [None, None, "a"])
++
++  def test_never_while_driving(self):
++    self.record(ROUTE, 0)
++    self.parked, self.site.settings["driving"] = False, True
++    self.site.ask = {"id": "a", "at": 1, "age": 1, "changes": []}
++    self.later(self.remote("driving"))
++    self.assertEqual((self.tasks, self.site.gets), ([], 0))
++
++  def test_switched_off(self):
++    self.later(self.remote())
++    count = len(self.tasks)
++    for _ in range(2):
++      self.later(self.remote(None))
++    self.assertEqual((len(self.tasks), json.loads(self.site.files["settings"])), (count, {"level": None}))
++
++  def test_an_older_site_or_nonsense(self):
++    for ask in (None, [],
++                {"id": 1, "at": 1, "changes": []}, {"id": "a", "changes": []}, {"id": "a", "at": 1, "changes": "x"}, {"id": "a", "at": 1, "changes": [1]}):
++      self.site.ask, self.tasks = ask, []
++      self.later(self.remote())
++      self.assertEqual([t["ask"] for t in self.tasks], [None])
++
++  def test_when_it_fails_the_trips_still_go(self):
++    def broken(_):
++      raise subprocess.CalledProcessError(1, "x")
++    self.record(ROUTE, 0)
++    worker = self.remote(run=broken)
++    self.run_out(worker)
++    self.now += 60
++    self.run_out(worker)
++    self.assertIn("app", self.site.files)
++
++  def test_an_outdated_copy_is_not_made_again(self):
++    with tempfile.TemporaryDirectory() as folder:
++      params, program = Params(folder), "openpilot.sunnypilot"
++      def run(at, to):
++        task = {"level": "looks", "ask": {"id": str(at), "at": at, "age": 1, "changes": [{"key": "RainbowMode", "to": to, "was": not to}]}}
++        with (mock.patch.object(trip_settings, "STATE", folder + "/s.json"), mock.patch("openpilot.common.params.Params", return_value=params),
++              mock.patch(program + ".sunnylink.capabilities.generate_capabilities", return_value=CAPS),
++              mock.patch(program + ".selfdrive.ui.trip_upload.parked", return_value=True), mock.patch("sys.stdin") as given, mock.patch("sys.stdout")):
++          given.read.return_value = json.dumps(task)
++          trip_settings.main()
++        return params.get_bool("RainbowMode")
++      self.assertEqual([run(1, True), run(2, False), run(1, True), run(2, False), run(3, True)], [True, False, False, False, True])
++
++  def test_as_a_program(self):
++    with mock.patch.object(trip_settings, "STATE", self.folder.name + "/s.json"), mock.patch("sys.stdin") as given, mock.patch("sys.stdout") as said:
++      given.read.return_value = json.dumps({"level": "view", "ask": None})
++      trip_settings.main()
++    report = json.loads("".join(c.args[0] for c in said.write.call_args_list))
++    self.assertEqual(report["level"], "view")
++    self.assertTrue(all(i["can"] is None for i in report["items"]))
 diff --git a/openpilot/selfdrive/ui/sunnypilot/tests/test_trip_upload.py b/openpilot/selfdrive/ui/sunnypilot/tests/test_trip_upload.py
 new file mode 100644
-index 0000000..0b7e84c
+index 0000000..f7c8e59
 --- /dev/null
 +++ b/openpilot/selfdrive/ui/sunnypilot/tests/test_trip_upload.py
-@@ -0,0 +1,623 @@
+@@ -0,0 +1,629 @@
 +"""
 +Copyright (c) 2021-, sunnypilot, and a number of other contributors.
 +
@@ -4415,7 +4670,7 @@ index 0000000..0b7e84c
 +class Site:
 +  """Stands in for the site. It keeps what it gets."""
 +  def __init__(self):
-+    self.files, self.asked, self.reports, self.answer, self.old = {}, [], [], 200, False
++    self.files, self.asked, self.reports, self.answer, self.old, self.ask, self.gets = {}, [], [], 200, False, None, 0
 +    site = self
 +
 +    class Handler(BaseHTTPRequestHandler):
@@ -4439,6 +4694,12 @@ index 0000000..0b7e84c
 +        self.send_response(site.answer)
 +        self.end_headers()
 +      do_DELETE = do_PUT
++
++      def do_GET(self):
++        site.gets += 1
++        self.send_response(200 if site.ask is not None and self.path == "/asks.json" else 404)
++        self.end_headers()
++        self.wfile.write(json.dumps(site.ask).encode())
 +
 +      def log_message(self, *_):
 +        pass
@@ -7654,6 +7915,247 @@ index 0000000..0f194e8
 +    r |= {"t": t, "kw_max": round(max(kw), 1) if kw else None, "kw_min": round(min(kw), 1) if kw else None}
 +    out.append([r.get(k) for k in COLS])
 +  return clock, out, {t: {f"{a:x}": b.hex() for a, b in sorted(x.items())} for t, x in raw.items() if len(x) > 50}
+diff --git a/openpilot/sunnypilot/selfdrive/ui/trip_settings.py b/openpilot/sunnypilot/selfdrive/ui/trip_settings.py
+new file mode 100644
+index 0000000..ba450cc
+--- /dev/null
++++ b/openpilot/sunnypilot/selfdrive/ui/trip_settings.py
+@@ -0,0 +1,235 @@
++"""
++Copyright (c) 2021-, sunnypilot, and a number of other contributors.
++
++This file is part of sunnypilot and is licensed under the MIT License.
++See the LICENSE.md file in the root directory for more details.
++
++Shows sunnypilot's settings on your own site, and changes the ones you ask for there. Only if /data/x3_upload.json says so:
++"settings" is "view", "looks" (also change what the screen shows) or "driving" (also how it steers and cruises). The site
++cannot change that word.
++
++trip_upload.py starts it when there is something to do, with the request, and it prints what the settings are after it. All
++that matters is checked here, not on the site: a setting has to be on one of the two lists below, the value has to be one that
++sunnypilot offers, sunnypilot's own rules for it have to hold, and the car has to be off. What the settings are called, and
++their rules, come from the page that sunnypilot keeps for sunnylink, so new ones show up by themselves, but only to look at.
++"""
++import functools
++import json
++import os
++import sys
++
++SCHEMA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "sunnylink", "settings_ui.json")
++PARAMS = "/data/params/d"
++STATE = "/data/pixelpilot/settings.json"
++LEVELS = ("view", "looks", "driving")
++TOO_OLD = 48 * 3600         # seconds. You may have forgotten about it
++MOST, LOG = 40, 50          # changes in a request, and changes remembered
++CAR = ("CarParamsPersistent", "CarParamsSPPersistent", "CarPlatformBundle", "ModelRunnerTypeCache")  # what the rules look at
++
++LOOKS = frozenset((
++  "OnroadScreenOffBrightness", "OnroadScreenOffTimer", "InteractivityTimeout", "ScreenSaverEnabled", "ScreenSaverTimeout",
++  "BlindSpot", "TorqueBar", "ShowTurnSignals", "RoadNameToggle", "StandstillTimer", "RocketFuel", "ChevronInfo", "DevUIInfo",
++  "TrueVEgoUI", "HideVEgoUI", "GreenLightAlert", "LeadDepartAlert", "RainbowMode",
++))
++DRIVING = frozenset((
++  "Mads", "MadsMainCruiseAllowed", "MadsUnifiedEngagementMode", "MadsSteeringMode",
++  "BlinkerPauseLateralControl", "BlinkerMinLateralControlSpeed", "BlinkerLateralReengageDelay",
++  "EnforceTorqueControl", "LateralJerkTorqueController", "LiveTorqueParamsToggle",
++  "AutoLaneChangeTimer", "RoadEdgeLaneChangeEnabled", "AutoLaneChangeBsmDelay",
++  "DisengageOnAccelerator", "LongitudinalPersonality", "IntelligentCruiseButtonManagement",
++  "CustomAccIncrementsEnabled", "CustomAccShortPressIncrement", "CustomAccLongPressIncrement",
++  "SpeedLimitMode", "SpeedLimitPolicy", "SpeedLimitOffsetType", "SpeedLimitValueOffset", "SmartCruiseControlVision", "SmartCruiseControlMap",
++  "OpenpilotEnabledToggle", "IsLdwEnabled", "AlwaysOnDM", "IsMetric", "QuietMode",
++))
++CRUISES = {"type": "any", "conditions": [{"type": "capability", "field": k, "equals": True} for k in ("has_longitudinal_control", "has_icbm")]}
++ALSO = {("SpeedLimitMode", 3): [CRUISES]}  # rules that the 3X's own screen has, but the page for sunnylink does not
++HIDDEN = ("developer", "software")  # panels that are not even shown
++
++
++def level_of(settings):
++  word = settings.get("settings") if isinstance(settings, dict) else None
++  return word if word in LEVELS else None
++
++
++def signature(folder=PARAMS):
++  """Changes when any setting does, also on the 3X itself. Cheap: it reads none of them."""
++  try:
++    with os.scandir(folder) as entries:
++      return hash(tuple(sorted((e.name, e.stat().st_mtime_ns, e.inode()) for e in entries if e.name in watched())))
++  except OSError:
++    return None
++
++
++@functools.cache
++def watched():
++  return frozenset(item["key"] for _, _, item in items_of(schema())) | frozenset(CAR)
++
++
++def schema(path=SCHEMA):
++  with open(path) as f:
++    return json.load(f)
++
++
++def items_of(data):
++  """[(panel, section, item)], in the order of the page. An item carries the rules of all that it is in."""
++  found = []
++
++  def add(panel, section, items, visible, enabled):
++    for item in items:
++      whole = {**item, "visibility": visible + (item.get("visibility") or []), "enablement": enabled + (item.get("enablement") or [])}
++      found.append((panel, section, whole))
++      add(panel, section, item.get("sub_items") or [], whole["visibility"], enabled)
++  for panel in sorted(data["panels"], key=lambda p: p.get("order", 99)):
++    if panel["id"] in HIDDEN:
++      continue
++    for section in panel.get("sections") or []:
++      visible, enabled = section.get("visibility") or [], section.get("enablement") or []
++      add(panel["label"], section.get("title") or "", section.get("items") or [], visible, enabled)
++      for sub in section.get("sub_panels") or []:
++        condition = [sub["trigger_condition"]] if sub.get("trigger_condition") else []
++        add(panel["label"], sub.get("label") or section.get("title") or "", sub["items"], visible, enabled + condition)
++  for brand, page in (data.get("vehicle_settings") or {}).items():
++    only = [{"type": "capability", "field": "brand", "equals": brand}]
++    add("Vehicle", page.get("title") or "", page.get("items") or [], only, [])
++  return found
++
++
++def allows(rules, caps, value, parked=True):
++  """Whether all of these rules hold. A rule it does not know does not. value: gives the setting of this name."""
++  def one(rule):
++    kind = rule.get("type")
++    if kind in ("offroad_only", "not_engaged"):
++      return parked
++    if kind == "capability":
++      return caps.get(rule["field"]) == rule["equals"]
++    if kind == "param":
++      return value(rule["key"]) == rule["equals"]
++    if kind == "param_compare":
++      x, y = value(rule["key"]), rule["value"]
++      return x is not None and {">": x > y, "<": x < y, ">=": x >= y, "<=": x <= y, "==": x == y, "!=": x != y}[rule["op"]]
++    if kind == "not":
++      return not one(rule["condition"])
++    if kind in ("any", "all"):
++      return (any if kind == "any" else all)([one(r) for r in rule["conditions"]])
++    raise ValueError(kind)
++  try:
++    return all(one(r) for r in rules or ())
++  except (KeyError, TypeError, ValueError):
++    return False
++
++
++class Settings:
++  def __init__(self, level, params, capabilities, data=None):
++    self.level, self.params, self.capabilities = level, params, capabilities
++    self.items = {}
++    for panel, section, item in items_of(data or schema()):
++      key = item["key"]
++      if any(k == key for k, _ in ALSO):
++        item["options"] = [{**o, "enablement": (o.get("enablement") or []) + ALSO.get((key, o["value"]), [])} for o in item["options"]]
++      self.items.setdefault(key, (panel, section, item))
++
++  def value(self, key):
++    from openpilot.common.params import ParamKeyType, UnknownKeyName
++    try:
++      kind = self.params.get_type(key)
++      x = self.params.get(key, return_default=True)
++    except UnknownKeyName:
++      return None
++    if kind == ParamKeyType.BOOL or (key in self.items and self.items[key][2]["widget"] == "toggle"):  # some switches are kept as a number
++      return bool(x)
++    return x if isinstance(x, int | float | str) else None
++
++  def may(self, key):
++    """The level that this setting needs, or None when it is only to look at."""
++    return "looks" if key in LOOKS else "driving" if key in DRIVING else None
++
++  def refusal(self, key, new, was, parked=True):
++    """Why this change is not made, in one word. None when it can be."""
++    from openpilot.common.params import ParamKeyType
++    need = self.may(key)
++    if key not in self.items or need is None or LEVELS.index(self.level) < LEVELS.index(need):
++      return "locked"
++    item, kind, now = self.items[key][2], self.params.get_type(key), self.value(key)
++    if kind == ParamKeyType.BOOL or item["widget"] == "toggle":
++      good = item["widget"] == "toggle" and isinstance(new, bool) and kind in (ParamKeyType.BOOL, ParamKeyType.INT)
++    elif kind in (ParamKeyType.INT, ParamKeyType.FLOAT) and isinstance(new, int | float) and not isinstance(new, bool):
++      options = item.get("options")
++      caps = self.capabilities()
++      if options:
++        good = any(o["value"] == new and not isinstance(o["value"], str) and allows(o.get("enablement"), caps, self.value, parked) for o in options)
++      elif all(isinstance(item.get(k), int | float) for k in ("min", "max", "step")):
++        steps = (new - item["min"]) / item["step"]
++        good = item["min"] <= new <= item["max"] and abs(steps - round(steps)) < 1e-6
++      else:
++        good = False
++      good = good and (kind == ParamKeyType.FLOAT or new == int(new))
++    else:
++      good = False
++    if not good:
++      return "value"
++    if now == new:
++      return None
++    if now != was or isinstance(now, bool) != isinstance(was, bool):
++      return "changed"  # on the 3X, after you looked
++    caps = self.capabilities()
++    if not (allows(item["visibility"], caps, self.value, parked) and allows(item["enablement"], caps, self.value, parked)):
++      return "rules"
++    return None
++
++  def put(self, key, new):
++    from openpilot.common.params import ParamKeyType
++    kind = self.params.get_type(key)
++    self.params.put(key, {ParamKeyType.BOOL: bool, ParamKeyType.INT: int, ParamKeyType.FLOAT: float}[kind](new), block=True)
++
++  def change(self, ask, state, is_parked, now):
++    """Makes the changes of a request, once. False when the car was started meanwhile: the rest waits until it is parked again."""
++    results = []
++    old = not isinstance(ask.get("age"), int | float) or not 0 <= ask["age"] <= TOO_OLD
++    for c in ask["changes"][:MOST]:
++      key, new, was = c.get("key"), c.get("to"), c.get("was")
++      if not isinstance(key, str):
++        continue
++      if not is_parked():
++        return False
++      before = self.value(key) if key in self.items else None
++      reason = "old" if old else self.refusal(key, new, was)
++      if reason is None and before != new:
++        self.put(key, new)
++        state["log"] = [*state.get("log", []), {"at": now, "key": key, "from": before, "to": new}][-LOG:]
++      results.append({"key": key, "to": new, "why": reason})
++    state["asked"] = ask["at"]
++    state["done"] = {"id": ask["id"], "at": now, "results": results}
++    return True
++
++  def report(self, state):
++    """What the site gets: each setting with its value, its rules and whether it can be changed there."""
++    keep = ("key", "title", "description", "widget", "options", "min", "max", "step", "unit", "visibility", "enablement")
++    found = []
++    for key, (panel, section, item) in self.items.items():
++      value = self.value(key)
++      if value is None and item["widget"] == "info":
++        continue
++      need = self.may(key)
++      can = need if need and LEVELS.index(self.level) >= LEVELS.index(need) else None
++      found.append({"panel": panel, "section": section, "value": value, "can": can, **{k: item[k] for k in keep if item.get(k) not in (None, [])}})
++    return {"level": self.level, "caps": self.capabilities(), "items": found, "done": state.get("done"), "log": state.get("log", [])[::-1]}
++
++
++def main():
++  from openpilot.common.params import Params
++  from openpilot.sunnypilot.selfdrive.ui.trip_upload import load, parked, save, wall_time
++  from openpilot.sunnypilot.sunnylink.capabilities import generate_capabilities
++  task = json.load(sys.stdin)
++  if task["level"] not in LEVELS:
++    return
++  params, state = Params(), load(STATE, {}) or {}
++  s = Settings(task["level"], params, lambda: generate_capabilities(params))
++  ask = task.get("ask")
++  if ask and ask["at"] > state.get("asked", 0):  # each once, and never an older one again: the site can give an outdated copy for a minute
++    s.change(ask, state, parked, round(wall_time()))
++    save(STATE, state)
++  json.dump(s.report(state), sys.stdout, separators=(",", ":"))
++
++
++if __name__ == "__main__":
++  main()
 diff --git a/openpilot/sunnypilot/selfdrive/ui/trip_signals.py b/openpilot/sunnypilot/selfdrive/ui/trip_signals.py
 new file mode 100644
 index 0000000..c87cc76
@@ -7796,10 +8298,10 @@ index 0000000..f6bf304
 +      self._enabled = False
 diff --git a/openpilot/sunnypilot/selfdrive/ui/trip_upload.py b/openpilot/sunnypilot/selfdrive/ui/trip_upload.py
 new file mode 100644
-index 0000000..f9a84b5
+index 0000000..62311b6
 --- /dev/null
 +++ b/openpilot/sunnypilot/selfdrive/ui/trip_upload.py
-@@ -0,0 +1,430 @@
+@@ -0,0 +1,483 @@
 +"""
 +Copyright (c) 2021-, sunnypilot, and a number of other contributors.
 +
@@ -7813,7 +8315,7 @@ index 0000000..f9a84b5
 +recordings that are finished, and listens to none of the messages that the driving software sends. Each finished minute is
 +boiled down and kept in /data/pixelpilot. While you drive, if you switched that on, one small file with the drive so far goes
 +out each minute. The whole trip follows when you have parked. A few words go along about how far it is, so the site can say
-+if it has everything, and if the device can be reached.
++if it has everything, and if the device can be reached. trip_settings.py has the settings, if you switched that on.
 +"""
 +import argparse
 +import glob
@@ -7831,7 +8333,7 @@ index 0000000..f9a84b5
 +from datetime import UTC, datetime
 +from zoneinfo import ZoneInfo
 +
-+from openpilot.sunnypilot.selfdrive.ui import trip_maker
++from openpilot.sunnypilot.selfdrive.ui import trip_maker, trip_settings
 +
 +SETTINGS = "/data/x3_upload.json"
 +OPTIONS = "/data/x3_options.json"
@@ -7844,6 +8346,7 @@ index 0000000..f9a84b5
 +SETTLED = 15.0               # seconds a recording has not changed
 +LIVE_EVERY = 55.0            # seconds
 +TELL_EVERY, TELL_PARKED = 55.0, 600.0  # seconds between two reports of how far it is: while there is work, and without
++ASK_EVERY = 20.0             # seconds between two looks for settings to change, only when parked
 +GONE = 120.0                 # seconds. A recording that is still locked after this was cut off by the power
 +LIVE_MOST, MOST = 800, 950   # uploads in a day. The free plan of the site allows 1000
 +HOT_PARKED, HOT_DRIVING = 65, 85  # degrees. Above 75 a parked 3X will not start a drive
@@ -8005,6 +8508,22 @@ index 0000000..f9a84b5
 +      self.sent["files"][name] = mark
 +      save(self.path, self.sent)
 +
++  def ask(self):
++    """The settings you asked to change on the site. None when there are none."""
++    request = urllib.request.Request(f"{self.s['address']}/asks.json", headers={"Authorization": f"Bearer {self.s['key']}", "User-Agent": "pixelpilot"})
++    try:
++      with urllib.request.urlopen(request, timeout=20) as r:
++        ask = json.loads(r.read(100_000) or b"null")
++    except urllib.error.HTTPError as e:
++      if e.code in (404, 405):  # none, or an older site
++        return None
++      raise
++    except ValueError:
++      return None
++    kinds = {"id": str, "at": int, "changes": list}
++    good = isinstance(ask, dict) and all(isinstance(ask.get(k), kind) for k, kind in kinds.items()) and all(isinstance(c, dict) for c in ask["changes"])
++    return ask if good else None
++
 +  def tell(self, report):
 +    """How far it is, so the site can say if it has everything."""
 +    self.send("state", gzip.compress(json.dumps(report, separators=(",", ":")).encode(), 9, mtime=0))
@@ -8111,11 +8630,45 @@ index 0000000..f9a84b5
 +  return datetime.now(UTC).timestamp()
 +
 +
++def run_settings(task):
++  """In a process of its own: what it needs to know the car takes a lot of memory."""
++  done = subprocess.run([sys.executable, "-m", "openpilot.sunnypilot.selfdrive.ui.trip_settings"], input=json.dumps(task).encode(),
++                        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=60, check=True)
++  return json.loads(done.stdout)
++
++
++class Remote:
++  """Keeps the settings on the site up to date, and makes the changes you ask for there."""
++  def __init__(self, uploader, clock, run=run_settings, signature=trip_settings.signature):
++    self.uploader, self.clock, self.run, self.signature = uploader, clock, run, signature
++    self.level, self.next, self.seen, self.done = trip_settings.level_of(uploader.s), float("-inf"), None, None
++
++  def step(self):
++    if self.clock() < self.next:
++      return True
++    self.next = self.clock() + ASK_EVERY
++    if self.level is None:
++      if "settings" in self.uploader.sent["files"]:  # switched off: the site forgets them
++        self.uploader.file("settings", {"level": None})
++      return True
++    ask, now = self.uploader.ask(), self.signature()
++    if now != self.seen or (ask is not None and ask["id"] != self.done):
++      try:
++        report = self.run({"level": self.level, "ask": ask})
++      except (subprocess.SubprocessError, ValueError) as e:
++        self.next = self.clock() + WAIT_LONGEST
++        raise OSError("settings") from e
++      self.uploader.file("settings", report)
++      self.seen, self.done = now, ask and ask["id"]
++    return True
++
++
 +class Worker:
-+  def __init__(self, uploader, root=RECORDINGS, reader=read, is_parked=parked, clock=time.monotonic):
++  def __init__(self, uploader, root=RECORDINGS, reader=read, is_parked=parked, clock=time.monotonic, remote=None):
 +    self.uploader, self.store, self.root, self.reader, self.is_parked, self.clock = uploader, uploader.store, root, reader, is_parked, clock
 +    self.failed, self.synced, self.live_at, self.wait, self.not_before, self.trouble = {}, False, float("-inf"), 0.0, float("-inf"), None
 +    self.told, self.told_at = None, float("-inf")
++    self.remote = remote or Remote(uploader, clock)
 +
 +  def held_up(self, is_parked):
 +    if hottest() > (HOT_PARKED if is_parked else HOT_DRIVING):
@@ -8148,6 +8701,8 @@ index 0000000..f9a84b5
 +    is_parked = self.is_parked()
 +    if not is_parked and not self.uploader.s.get("driving"):
 +      return False
++    if is_parked and self.clock() >= self.not_before:
++      self.online(self.remote.step)
 +    busy = self.work(is_parked)
 +    if is_parked == self.is_parked() and (self.synced or self.told is not None or busy or self.trouble == "hot" or not is_parked):
 +      self.tell(is_parked)
@@ -8232,10 +8787,10 @@ index 0000000..f9a84b5
 +  main()
 diff --git a/openpilot/sunnypilot/selfdrive/ui/update_notes.py b/openpilot/sunnypilot/selfdrive/ui/update_notes.py
 new file mode 100644
-index 0000000..aafc84b
+index 0000000..b19854d
 --- /dev/null
 +++ b/openpilot/sunnypilot/selfdrive/ui/update_notes.py
-@@ -0,0 +1,101 @@
+@@ -0,0 +1,102 @@
 +"""
 +Copyright (c) 2021-, sunnypilot, and a number of other contributors.
 +
@@ -8257,6 +8812,7 @@ index 0000000..aafc84b
 +from openpilot.common.swaglog import cloudlog
 +
 +NOTES = (
++  (11, ("Your own site can show your settings, and change them while the car is off, if you allow it on the 3X",)),
 +  (10, ("Your own site gets the health of your car: 12 volt battery, tires and cells",)),
 +  (9, ("Your own site keeps the last range from the dash, not the 0 the car sends as it turns off",)),
 +  (8, ("Your own site can say if your drives have arrived, if you set one up",)),
