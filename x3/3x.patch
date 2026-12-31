@@ -4092,12 +4092,286 @@ index 0000000..04a8005
 +  def test_slow_from_the_start_is_not_traffic(self):
 +    self.drive(900, 6)
 +    assert self.watch.seconds is None
+diff --git a/openpilot/selfdrive/ui/sunnypilot/tests/test_trip_live.py b/openpilot/selfdrive/ui/sunnypilot/tests/test_trip_live.py
+new file mode 100644
+index 0000000..4f22409
+--- /dev/null
++++ b/openpilot/selfdrive/ui/sunnypilot/tests/test_trip_live.py
+@@ -0,0 +1,268 @@
++"""
++Copyright (c) 2021-, sunnypilot, and a number of other contributors.
++
++This file is part of sunnypilot and is licensed under the MIT License.
++See the LICENSE.md file in the root directory for more details.
++"""
++import json
++import os
++import tempfile
++import threading
++import unittest
++import urllib.parse
++from http.server import BaseHTTPRequestHandler, HTTPServer
++from unittest import mock
++
++import zstandard
++
++from openpilot.cereal import log
++from openpilot.sunnypilot.selfdrive.ui import trip_live
++from openpilot.sunnypilot.selfdrive.ui.trip_live import Drive, Follower, Sender, messages, newest
++
++NOON = 1_790_000_000
++BATTERY, VOLTS, OUT, ODO, RANGE = 0x2FA, 0x3B5, 0x31A, 0x225, 0x315
++
++
++def can(address, size=32, **at):
++  data = bytearray(size)
++  for k, x in at.items():
++    size_of = {"b": 1, "w": 2, "t": 3}[k[0]]
++    data[int(k[1:]):int(k[1:]) + size_of] = x.to_bytes(size_of, "little", signed=x < 0)
++  return address, bytes(data)
++
++
++def events(start, seconds, amp=20.0, gear="drive", gps=True, battery=True):
++  """What the recorder writes: twenty messages a second, and some that nobody asked for."""
++  out = []
++  for i in range(int(seconds * 20)):
++    t = int((start + i / 20) * 1e9)
++    m = log.Event.new_message(logMonoTime=t)
++    sent = [can(VOLTS, w16=700), can(OUT, b8=100), can(ODO, t9=1448906), can(RANGE, w3=100 << 4)]
++    sent += [can(BATTERY, w8=int(amp * 10), b15=161, b10=14, b11=20)] if battery else []
++    m.init("can", len(sent))
++    for c, (address, data) in zip(m.can, sent, strict=True):
++      c.address, c.dat, c.src = address, data, 1
++    out.append(m.to_bytes())
++    m = log.Event.new_message(logMonoTime=t)
++    m.init("carState")
++    m.carState.vEgo, m.carState.gearShifter = 20.0, gear
++    out.append(m.to_bytes())
++    m = log.Event.new_message(logMonoTime=t)
++    m.init("modelV2")
++    out.append(m.to_bytes())
++    if gps and i % 20 == 0:
++      m = log.Event.new_message(logMonoTime=t)
++      g = m.init("gpsLocation")
++      g.hasFix, g.latitude, g.longitude, g.altitude, g.unixTimestampMillis = True, 10.5, 20.5, 90, int((NOON + t / 1e9) * 1000)
++      out.append(m.to_bytes())
++  return b"".join(out)
++
++
++class Recorder:
++  """Writes the way ZstdFileWriter does: whole blocks go to the file, the rest waits."""
++  def __init__(self, root, n=0, route="00000001--aaaaaaaaaa"):
++    self.folder = os.path.join(root, f"{route}--{n}")
++    os.makedirs(self.folder)
++    self.file, self.zstd = open(os.path.join(self.folder, "rlog.zst"), "wb", buffering=0), zstandard.ZstdCompressor(level=10).compressobj()
++    open(os.path.join(self.folder, "rlog.lock"), "w").close()
++
++  def write(self, data):
++    self.file.write(self.zstd.compress(data) + self.zstd.flush(zstandard.COMPRESSOBJ_FLUSH_BLOCK))
++
++  def finish(self):
++    self.file.write(self.zstd.flush())
++    self.file.close()
++    os.remove(os.path.join(self.folder, "rlog.lock"))
++
++
++class Planner:
++  """Stands in for ABRP."""
++  def __init__(self):
++    self.got, self.code, self.answer = [], 200, {"status": "ok"}
++    planner = self
++
++    class Handler(BaseHTTPRequestHandler):
++      def do_POST(self):
++        body = urllib.parse.parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode())
++        planner.got.append((self.path, self.headers["Authorization"], body["token"][0], json.loads(body["tlm"][0])))
++        self.send_response(planner.code)
++        self.end_headers()
++        self.wfile.write(json.dumps(planner.answer).encode())
++
++      def log_message(self, *_):
++        pass
++    self.server = HTTPServer(("127.0.0.1", 0), Handler)
++    threading.Thread(target=self.server.serve_forever, daemon=True).start()
++    self.address = f"http://127.0.0.1:{self.server.server_port}/send"
++
++  def close(self):
++    self.server.shutdown()
++    self.server.server_close()
++
++
++class TestMessages(unittest.TestCase):
++  def test_it_finds_the_same_as_opening_all_of_them(self):
++    data = events(100, 2)
++    found, end = messages(data + data[:50])
++    opened = list(log.Event.read_multiple_bytes(data))
++    self.assertEqual(end, len(data))
++    self.assertEqual([(k, t) for k, t, _, _ in found], [(trip_live.KINDS[m.which()], m.logMonoTime / 1e9) for m in opened])
++
++  def test_something_else_is_refused(self):
++    with self.assertRaises(ValueError):
++      messages(b"\xff" * 100)
++
++
++class TestFollower(unittest.TestCase):
++  def setUp(self):
++    folder = tempfile.TemporaryDirectory()
++    self.addCleanup(folder.cleanup)
++    self.root, self.drive = folder.name, Drive()
++    self.follower = Follower(self.root)
++    self.addCleanup(self.follower.close)
++
++  def test_nothing_is_recorded(self):
++    self.assertFalse(self.follower.read(self.drive))
++    Recorder(self.root).finish()
++    self.assertIsNone(newest(self.root))
++
++  def test_it_reads_along(self):
++    r = Recorder(self.root)
++    data = events(100, 2)
++    r.write(data[:len(data) // 2 + 3])  # in the middle of a message
++    self.assertTrue(self.follower.read(self.drive))
++    half = self.drive.time
++    r.write(data[len(data) // 2 + 3:])
++    self.follower.read(self.drive)
++    self.assertLess(half, self.drive.time)
++    self.assertAlmostEqual(self.drive.time, 101.95)
++    r.finish()
++
++  def test_it_goes_on_with_the_next_minute(self):
++    a = Recorder(self.root, 9)
++    a.write(events(100, 1))
++    self.follower.read(self.drive)
++    a.write(events(101, 1, amp=50))
++    a.finish()
++    b = Recorder(self.root, 10)
++    b.write(events(102, 1, amp=50))
++    self.follower.read(self.drive)
++    self.assertIn("--10", self.follower.path)
++    self.assertAlmostEqual(self.drive.time, 102.95)
++    self.assertEqual(len(self.drive.power), 60)  # not a second was left out
++    b.finish()
++
++
++class TestDrive(unittest.TestCase):
++  def drive(self, *parts):
++    drive = Drive()
++    for data in parts:
++      for m in log.Event.read_multiple_bytes(data):
++        if drive.wants(trip_live.KINDS[m.which()], m.logMonoTime / 1e9):
++          drive.add(m)
++    return drive
++
++  def test_a_point(self):
++    self.assertEqual(self.drive(events(100, 3)).point(NOON + 200), {
++      "utc": NOON + 103, "soc": 80.5, "power": 14.0, "speed": 72.0, "lat": 10.5, "lon": 20.5, "elevation": 90.0, "voltage": 700, "current": 20.0,
++      "batt_temp": 17.0, "ext_temp": 10.0, "odometer": 144890.6, "est_battery_range": 161, "is_parked": 0, "is_charging": 0, "is_dcfc": 0})
++
++  def test_never_in_the_future(self):
++    self.assertEqual(self.drive(events(100, 3)).point(NOON + 50)["utc"], NOON + 50)
++
++  def test_the_power_is_that_of_the_last_five_seconds(self):
++    self.assertAlmostEqual(self.drive(events(100, 10, amp=100), events(110, 6, amp=-10)).point(NOON)["power"], -7.0)
++
++  def test_charging(self):
++    for amp, gear, expected in ((-10, "park", (1, 1, 0)), (-200, "park", (1, 1, 1)), (-200, "drive", (0, 0, 0)), (1, "park", (1, 0, 0))):
++      p = self.drive(events(100, 6, amp=amp, gear=gear)).point(NOON)
++      self.assertEqual((p["is_parked"], p["is_charging"], p["is_dcfc"]), expected, (amp, gear))
++
++  def test_nothing_old_goes_out(self):
++    self.assertIsNone(self.drive(events(100, 2, battery=False)).point(NOON))
++    self.assertIsNone(self.drive(events(100, 2), events(102, 12, battery=False)).point(NOON))
++    p = self.drive(events(100, 2), events(102, 7, gps=False)).point(NOON)  # a tunnel
++    self.assertNotIn("lat", p)
++    self.assertEqual(p["soc"], 80.5)
++
++
++class TestSender(unittest.TestCase):
++  def setUp(self):
++    folder = tempfile.TemporaryDirectory()
++    self.addCleanup(folder.cleanup)
++    self.folder, self.planner = folder.name, Planner()
++    self.addCleanup(self.planner.close)
++    self.path = os.path.join(self.folder, "abrp.set.json")
++    self.save({"key": "secret-key", "token": "secret-token"})
++    self.parked, self.now = False, 1000.0
++    self.sender = Sender(os.path.join(self.folder, "rec"), self.path, self.folder, self.planner.address, lambda: self.parked, lambda: self.now)
++    self.recorder = Recorder(os.path.join(self.folder, "rec"))
++    self.addCleanup(self.recorder.file.close)
++    self.addCleanup(self.sender.follower.close)
++    for name, value in (("hottest", 40.0), ("free_memory", 2000.0)):
++      patch = mock.patch.object(trip_live, name, return_value=value)
++      patch.start()
++      self.addCleanup(patch.stop)
++
++  def save(self, s):
++    with open(self.path, "w") as f:
++      json.dump(s, f)
++
++  def test_it_sends(self):
++    self.recorder.write(events(100, 5))
++    self.assertEqual(self.sender.step(), trip_live.EVERY)
++    path, key, token, point = self.planner.got[0]
++    self.assertEqual((path, key, token, point["soc"]), ("/send", "APIKEY secret-key", "secret-token", 80.5))  # nothing in the address
++    self.assertNotIn("car_model", point)
++    self.sender.step()
++    self.assertEqual(len(self.planner.got), 1)  # nothing new
++    self.save({"key": "k", "token": "t", "model": "x:y"})
++    self.recorder.write(events(105, 5))
++    self.sender.step()
++    self.assertEqual(self.planner.got[1][3]["car_model"], "x:y")
++
++  def test_parked_or_switched_off(self):
++    self.recorder.write(events(100, 5))
++    self.parked = True
++    self.assertEqual(self.sender.step(), trip_live.IDLE)
++    self.parked = False
++    os.remove(self.path)
++    self.assertIsNone(self.sender.step())
++    self.assertEqual(self.planner.got, [])
++
++  def test_after_a_gap_only_the_newest_goes_out(self):
++    self.planner.code = 503
++    self.recorder.write(events(100, 5))
++    self.sender.step()
++    self.assertEqual(self.sender.trouble, "ABRP: 503")
++    self.recorder.write(events(105, 20))
++    self.sender.step()
++    self.assertEqual(len(self.planner.got), 1)  # it waits
++    self.planner.code, self.now = 200, self.now + 10
++    self.recorder.write(events(125, 5))
++    self.sender.step()
++    self.assertEqual([p[3]["utc"] for p in self.planner.got], [NOON + 105, NOON + 130])
++    self.assertIsNone(self.sender.trouble)
++
++  def test_a_key_that_is_refused(self):
++    self.planner.code = 401
++    self.recorder.write(events(100, 5))
++    self.sender.step()
++    self.recorder.write(events(105, 5))
++    self.now += 600
++    self.sender.step()
++    self.assertEqual(len(self.planner.got), 1)
++    self.sender.status()
++    with open(os.path.join(self.folder, "abrp.json")) as f:
++      text = f.read()
++    self.assertIn("401", text)
++    self.assertNotIn("secret", text)
++
++  def test_a_recording_it_cannot_read(self):
++    self.recorder.file.write(b"nonsense, and not a little of it")
++    self.assertEqual(self.sender.step(), trip_live.IDLE)
++    self.assertIn("could not read along", self.sender.trouble)
++
++
++if __name__ == "__main__":
++  unittest.main()
 diff --git a/openpilot/selfdrive/ui/sunnypilot/tests/test_trip_upload.py b/openpilot/selfdrive/ui/sunnypilot/tests/test_trip_upload.py
 new file mode 100644
-index 0000000..14bfdc0
+index 0000000..ab218e8
 --- /dev/null
 +++ b/openpilot/selfdrive/ui/sunnypilot/tests/test_trip_upload.py
-@@ -0,0 +1,465 @@
+@@ -0,0 +1,477 @@
 +"""
 +Copyright (c) 2021-, sunnypilot, and a number of other contributors.
 +
@@ -4310,6 +4584,13 @@ index 0000000..14bfdc0
 +    with self.assertRaises(OSError):
 +      uploader.send("app", b"")
 +    self.assertEqual(self.site.asked, [])
++
++  def test_the_count_stays_when_the_clock_starts_behind(self):
++    uploader = Uploader(self.site.settings, self.store)
++    today = trip_upload.time.strftime("%Y-%m-%d", trip_upload.time.gmtime())
++    for day, left in ((today, 5), ("2999-01-01", 5), ("2020-01-01", 10)):
++      uploader.sent["day"], uploader.sent["count"] = day, 5
++      self.assertEqual(uploader.left(10), left)
 +
 +  def test_hot_or_short_of_memory(self):
 +    self.record(ROUTE, 0)
@@ -4553,6 +4834,11 @@ index 0000000..14bfdc0
 +      starter.update(100 + 2 * LOOK + AGAIN)
 +      self.assertEqual(popen.call_count, 2)
 +
++  def test_each_starts_its_own_program(self):
++    with tempfile.NamedTemporaryFile() as f, mock.patch("subprocess.Popen") as popen:
++      TripStarter(f.name, enabled=True, program="trip_live").update(100)
++      self.assertEqual(popen.call_args[0][0][-1], "openpilot.sunnypilot.selfdrive.ui.trip_live")
++
 +  def test_an_error_switches_it_off(self):
 +    with tempfile.NamedTemporaryFile() as f, mock.patch("subprocess.Popen", side_effect=OSError) as popen:
 +      starter = TripStarter(f.name, enabled=True)
@@ -4791,7 +5077,7 @@ index 0000000..e0946cc
 +if __name__ == "__main__":
 +  unittest.main()
 diff --git a/openpilot/selfdrive/ui/sunnypilot/ui_state.py b/openpilot/selfdrive/ui/sunnypilot/ui_state.py
-index 33c5e88..ff364f1 100644
+index 33c5e88..dfae096 100644
 --- a/openpilot/selfdrive/ui/sunnypilot/ui_state.py
 +++ b/openpilot/selfdrive/ui/sunnypilot/ui_state.py
 @@ -13,9 +13,16 @@ from opendbc.sunnypilot.car.interfaces import has_bsm
@@ -4803,7 +5089,7 @@ index 33c5e88..ff364f1 100644
  from openpilot.sunnypilot.selfdrive.ui.engagement import engagement_status
 +from openpilot.sunnypilot.selfdrive.ui.park_wait import ParkWait
 +from openpilot.sunnypilot.selfdrive.ui.pixel_options import PixelOptions
-+from openpilot.sunnypilot.selfdrive.ui.trip_starter import TripStarter
++from openpilot.sunnypilot.selfdrive.ui.trip_starter import SETTINGS_ABRP, TripStarter
  from openpilot.sunnypilot.sunnylink.sunnylink_state import SunnylinkState
  from openpilot.system.ui.lib.application import gui_app
 +from openpilot.system.ui.sunnypilot.widgets.pixel_scene import paint_named
@@ -4819,7 +5105,7 @@ index 33c5e88..ff364f1 100644
    chestnut_present: bool
    chestnut_active: bool | None
    chestnut_loading: bool
-@@ -49,9 +57,16 @@ class UIStateSP:
+@@ -49,9 +57,17 @@ class UIStateSP:
  
      self.sunnylink_state = SunnylinkState()
  
@@ -4833,11 +5119,12 @@ index 33c5e88..ff364f1 100644
 +    self.drive_memory = DriveMemory()
 +    self.park_wait = ParkWait()
 +    self.trip_starter = TripStarter()
++    self.abrp_starter = TripStarter(SETTINGS_ABRP, program="trip_live")
 +
      self.active_bundle = None
      self.model_runner_tinygrad: bool = False
      self.active_runner_tinygrad: bool = False
-@@ -75,11 +90,20 @@ class UIStateSP:
+@@ -75,11 +91,21 @@ class UIStateSP:
      self.torque_override_enabled: bool = False
      self._sp_initialized: bool = False
  
@@ -4855,6 +5142,7 @@ index 33c5e88..ff364f1 100644
 +    self.driving_notes.update(self)
 +    self.drive_memory.update(self)
 +    self.trip_starter.update()
++    self.abrp_starter.update()
  
    def onroad_brightness_handle_alerts(self, _ui_state, alert):
      if not _ui_state.received_since_started("carState"):
@@ -6418,6 +6706,281 @@ index 0000000..c097520
 +    assert self._crawled is not None
 +    return (LEAST_MOVED < self._moved < self._crawled * (CRAWL if limit_known else CRAWL_NO_LIMIT) and
 +            self._behind_a_car > CAR_AHEAD_SHARE * self._crawled)
+diff --git a/openpilot/sunnypilot/selfdrive/ui/trip_live.py b/openpilot/sunnypilot/selfdrive/ui/trip_live.py
+new file mode 100644
+index 0000000..b0350e8
+--- /dev/null
++++ b/openpilot/sunnypilot/selfdrive/ui/trip_live.py
+@@ -0,0 +1,269 @@
++"""
++Copyright (c) 2021-, sunnypilot, and a number of other contributors.
++
++This file is part of sunnypilot and is licensed under the MIT License.
++See the LICENSE.md file in the root directory for more details.
++
++Tells A Better Routeplanner (ABRP) how the drive goes: battery, power, speed and location, every five seconds. It does nothing
++unless you put /data/x3_abrp.json on the device, with a key and a token of your own ABRP account. PixelPilot comes without one.
++
++It is a program of its own, started by the interface. It gets only the processor time that nothing else wants, and listens to none
++of the messages that the driving software sends: it reads the recording along while that is still being written. The recorder hands
++its data to the file a few times a second, so what it knows is about a second old. Nothing is kept on the device.
++"""
++import glob
++import json
++import os
++import re
++import signal
++import struct
++import sys
++import time
++import urllib.error
++import urllib.parse
++import urllib.request
++from collections import deque
++
++import zstandard
++
++from openpilot.cereal import log
++from openpilot.sunnypilot.selfdrive.ui import trip_signals
++from openpilot.sunnypilot.selfdrive.ui.trip_upload import HOT_DRIVING, LEAST_MEMORY, RECORDINGS, STORE, free_memory, hottest, load, parked, save, step_back, \
++                                                          wall_time
++
++SETTINGS = "/data/x3_abrp.json"
++ADDRESS = "https://api.iternio.com/1/tlm/send"
++EVERY = 5.0             # seconds between two points, what ABRP asks for
++IDLE = 5.0              # seconds between looks for a drive
++FRESH = 10.0            # seconds. An older level or power is not sent
++FRESH_PLACE = 5.0
++WAIT_LONGEST = 60.0     # seconds between two tries without a connection
++WAIT_REFUSED = 900.0    # and when ABRP does not take the key
++CHUNK = 1 << 20
++CHARGE_KW, FAST_KW = -1.0, -15.0  # a home charger gives 11 at most
++MILE = 1.609344         # km
++
++_event = log.Event.schema.node.struct
++WHICH = _event.discriminantOffset * 2
++KINDS = {f.name: f.discriminantValue for f in _event.fields}
++CAN, STATE, GPS = KINDS["can"], KINDS["carState"], KINDS["gpsLocation"]
++
++
++def settings(path=SETTINGS):
++  """None when there are none, or they are switched off."""
++  s = load(path)
++  return s if isinstance(s, dict) and all(isinstance(s.get(k), str) and s[k] for k in ("key", "token")) else None
++
++
++def messages(data):
++  """[(kind, time, start, end)] of the whole messages in there, and where the rest begins. kind is None if it has to be opened to know."""
++  found, i = [], 0
++  while i + 8 <= len(data):
++    count = struct.unpack_from("<I", data, i)[0] + 1
++    head = (4 + 4 * count + 7) // 8 * 8
++    if count > 512:
++      raise ValueError("not a recording")
++    if i + head > len(data):
++      break
++    end = i + head + 8 * sum(struct.unpack_from(f"<{count}I", data, i + 4))
++    if end > len(data):
++      break
++    root = struct.unpack_from("<i", data, i + head)[0] if end - i - head >= 8 else 2
++    at = i + head + 8 + (root >> 2) * 8
++    if root & 3 == 0 and at + WHICH + 2 <= end:
++      found.append((struct.unpack_from("<H", data, at + WHICH)[0], struct.unpack_from("<Q", data, at)[0] / 1e9, i, end))
++    else:
++      found.append((None, 0.0, i, end))
++    i = end
++  return found, i
++
++
++def newest(root):
++  """The recording that is being written now."""
++  found = []
++  for path in glob.glob(os.path.join(root, "*", "rlog.lock")):
++    m = re.fullmatch(r"([0-9a-f]{8})--([0-9a-f]+)--(\d+)", os.path.basename(os.path.dirname(path)))
++    if m:
++      found.append((m[1], int(m[3]), path[:-len("lock")] + "zst"))
++  return max(found)[2] if found else None
++
++
++class Follower:
++  """Reads a recording while it grows, and goes on with the next one."""
++  def __init__(self, root=RECORDINGS):
++    self.root, self.path, self.file, self.left = root, None, None, b""
++
++  def close(self):
++    if self.file is not None:
++      self.file.close()
++    self.path, self.file, self.left = None, None, b""
++
++  def _open(self, path):
++    self.close()
++    self.file, self.path = open(path, "rb"), path
++    self.unpack = zstandard.ZstdDecompressor().decompressobj()
++
++  def read(self, drive):
++    """Gives what is new to the drive. False when nothing is being recorded."""
++    now = newest(self.root)
++    if self.file is None:
++      if now is None:
++        return False
++      self._open(now)
++    while True:
++      self._rest(drive)
++      if now is None or now == self.path:
++        return now is not None
++      self._open(now)
++
++  def _rest(self, drive):
++    while data := self.file.read(CHUNK):
++      self.left += self.unpack.decompress(data)
++      found, end = messages(self.left)
++      for kind, t, a, b in found:
++        if kind is None or drive.wants(kind, t):
++          with log.Event.from_bytes(self.left[a:b]) as m:
++            drive.add(m)
++      self.left = self.left[end:]
++
++
++class Drive:
++  """The last of everything ABRP wants to know."""
++  def __init__(self):
++    self.last, self.power, self.volts, self.clock, self.time, self.state_at = {}, deque(), None, None, 0.0, float("-inf")
++
++  def wants(self, kind, t):
++    self.time = max(self.time, t)
++    if kind == STATE:  # a hundred a second
++      return t - self.state_at >= .2
++    return kind in (CAN, GPS)
++
++  def put(self, t, **values):
++    self.last |= {k: (t, x) for k, x in values.items()}
++
++  def add(self, m):
++    t, kind = m.logMonoTime / 1e9, m.which()
++    self.time = max(self.time, t)
++    if kind == "can":
++      for c in m.can:
++        if c.src == 1 and c.address in (0x2FA, 0x3B5, 0x31A, 0x1B0, 0x225, 0x315):
++          self.message(t, c.address, bytes(c.dat))
++    elif kind == "carState":
++      self.state_at = t
++      self.put(t, speed=m.carState.vEgo * 3.6, park=str(m.carState.gearShifter) == "park")
++    elif kind == "gpsLocation" and m.gpsLocation.hasFix:
++      g = m.gpsLocation
++      self.put(t, lat=round(g.latitude, 6), lon=round(g.longitude, 6), elevation=round(g.altitude, 1))
++      if g.unixTimestampMillis > 1.6e12:
++        self.clock = g.unixTimestampMillis / 1000 - t
++
++  def message(self, t, address, b):
++    if address == 0x3B5 and len(b) > 17:
++      volts = trip_signals.u16(b, 16)
++      self.volts = volts if volts > 550 else None  # nothing real yet while the car starts
++    elif address == 0x2FA and len(b) > 15 and self.volts:
++      amp = trip_signals.s16(b, 8) / 10
++      self.power.append((t, self.volts * amp / 1000))
++      self.put(t, soc=b[15] / 2, voltage=self.volts, current=amp, batt_temp=(b[10] + b[11]) / 2)
++      while self.power[0][0] < t - EVERY:
++        self.power.popleft()
++    elif address == 0x31A and len(b) > 8 and b[8]:
++      self.put(t, ext_temp=b[8] / 2 - 40)
++    elif address == 0x1B0 and len(b) > 21 and b[21]:
++      self.put(t, cabin_temp=b[21] / 2 - 40)
++    elif address == 0x225 and len(b) > 11:
++      self.put(t, odometer=round(int.from_bytes(b[9:12], "little") / 10, 1))
++    elif address == 0x315 and len(b) > 4:
++      self.put(t, est_battery_range=round(trip_signals.decode(address, b)["range"] * MILE))
++
++  def point(self, now):
++    """What ABRP gets: metric, and power is above zero when the battery gives it. None without a battery level of this moment."""
++    fresh = {k: x for k, (t, x) in self.last.items() if self.time - t <= (FRESH_PLACE if k in ("lat", "lon", "elevation") else FRESH)}
++    if "soc" not in fresh or not self.power or "speed" not in fresh:
++      return None
++    park = fresh.pop("park")
++    power = sum(p for _, p in self.power) / len(self.power)
++    slow = {k: self.last[k][1] for k in ("ext_temp", "cabin_temp", "odometer", "est_battery_range") if k in self.last}
++    charging = park and power < CHARGE_KW
++    return slow | fresh | {"utc": round(min(now, self.time + self.clock) if self.clock else now), "speed": round(fresh["speed"], 1), "power": round(power, 2),
++                           "is_parked": int(park), "is_charging": int(charging), "is_dcfc": int(charging and power < FAST_KW)}
++
++
++def send(s, point, address=ADDRESS):
++  """What ABRP says to it. The key goes in a header and the token in the body, so neither is ever in an address."""
++  if s.get("model"):
++    point = point | {"car_model": s["model"]}
++  body = urllib.parse.urlencode({"token": s["token"], "tlm": json.dumps(point, separators=(",", ":"))}).encode()
++  request = urllib.request.Request(address, body, {"Authorization": f"APIKEY {s['key']}", "User-Agent": "pixelpilot"})
++  with urllib.request.urlopen(request, timeout=10) as r:
++    answer = json.loads(r.read(100_000))
++  return answer.get("status") if isinstance(answer, dict) else None
++
++
++class Sender:
++  def __init__(self, root=RECORDINGS, path=SETTINGS, folder=STORE, address=ADDRESS, is_parked=parked, clock=time.monotonic):
++    self.follower, self.path, self.folder, self.address, self.is_parked, self.clock = Follower(root), path, folder, address, is_parked, clock
++    self.drive, self.seen, self.sent, self.last, self.trouble = Drive(), 0.0, 0, None, None
++    self.wait, self.not_before = 0.0, float("-inf")
++
++  def step(self):
++    """One look at the drive. Seconds until the next, or None when it is switched off."""
++    s = settings(self.path)
++    if s is None:
++      return None
++    if self.is_parked():
++      self.follower.close()
++      self.drive, self.seen = Drive(), 0.0
++      return IDLE
++    if hottest() > HOT_DRIVING or free_memory() < LEAST_MEMORY:
++      self.trouble = "hot, or short of memory"
++      return IDLE
++    try:
++      if not self.follower.read(self.drive):
++        return IDLE
++    except Exception as e:  # half a recording, or one that was deleted just now
++      self.trouble = f"could not read along ({type(e).__name__})"
++      self.follower.close()
++      return IDLE
++    if self.clock() < self.not_before or self.drive.time <= self.seen:
++      return EVERY
++    point = self.drive.point(wall_time())
++    self.seen = self.drive.time
++    if point is not None:
++      self._send(s, point)
++    return EVERY
++
++  def _send(self, s, point):
++    try:
++      status = send(s, point, self.address)
++      self.wait, self.trouble = 0.0, None if status == "ok" else "ABRP did not take it"
++      if status == "ok":
++        self.sent, self.last = self.sent + 1, round(wall_time())
++    except (OSError, ValueError, urllib.error.URLError) as e:  # without the key or the token in it
++      code = getattr(e, "code", None)
++      self.trouble = f"ABRP: {code or type(e).__name__}"
++      self.wait = WAIT_REFUSED if code in (401, 403) else min(WAIT_LONGEST, max(EVERY, self.wait * 2))
++      self.not_before = self.clock() + self.wait
++
++  def status(self):
++    save(os.path.join(self.folder, "abrp.json"), {"at": round(wall_time()), "sent": self.sent, "last": self.last, "trouble": self.trouble})
++
++
++def main():
++  step_back()
++  signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
++  os.makedirs(STORE, mode=0o700, exist_ok=True)
++  parent, sender, told, told_at = os.getppid(), Sender(), None, 0.0
++  while os.getppid() == parent:  # the interface stopped or started again: so does this
++    began = time.monotonic()
++    wait = sender.step()
++    if wait is None:
++      break
++    if sender.trouble != told or began - told_at > 60:
++      sender.status()
++      told, told_at = sender.trouble, began
++    time.sleep(max(.5, wait - (time.monotonic() - began)))
++
++
++if __name__ == "__main__":
++  main()
 diff --git a/openpilot/sunnypilot/selfdrive/ui/trip_maker.py b/openpilot/sunnypilot/selfdrive/ui/trip_maker.py
 new file mode 100644
 index 0000000..69a2eed
@@ -6974,17 +7537,18 @@ index 0000000..2f0a31d
 +  return found
 diff --git a/openpilot/sunnypilot/selfdrive/ui/trip_starter.py b/openpilot/sunnypilot/selfdrive/ui/trip_starter.py
 new file mode 100644
-index 0000000..02bcbee
+index 0000000..f6bf304
 --- /dev/null
 +++ b/openpilot/sunnypilot/selfdrive/ui/trip_starter.py
-@@ -0,0 +1,47 @@
+@@ -0,0 +1,50 @@
 +"""
 +Copyright (c) 2021-, sunnypilot, and a number of other contributors.
 +
 +This file is part of sunnypilot and is licensed under the MIT License.
 +See the LICENSE.md file in the root directory for more details.
 +
-+Keeps trip_upload.py running, if you set up a site of your own. Without /data/x3_upload.json it does nothing at all.
++Keeps trip_upload.py running if you set up a site of your own, and trip_live.py if you connected your ABRP account. Without
++/data/x3_upload.json and /data/x3_abrp.json it does nothing at all.
 +"""
 +import os
 +import subprocess
@@ -6995,13 +7559,15 @@ index 0000000..02bcbee
 +from openpilot.common.swaglog import cloudlog
 +
 +SETTINGS = "/data/x3_upload.json"
++SETTINGS_ABRP = "/data/x3_abrp.json"
 +LOOK = 10.0                    # seconds
 +AGAIN, AGAIN_LONGEST = 60.0, 3600.0  # seconds before it is started again, twice as long each time it stops
 +
 +
 +class TripStarter:
-+  def __init__(self, path: str = SETTINGS, enabled: bool = not PC):
++  def __init__(self, path: str = SETTINGS, enabled: bool = not PC, program: str = "trip_upload"):
 +    self._path = path
++    self._program = program
 +    self._enabled = enabled
 +    self._next = 0.0
 +    self._wait = AGAIN
@@ -7020,14 +7586,14 @@ index 0000000..02bcbee
 +        self._next = now + self._wait
 +        self._wait = min(AGAIN_LONGEST, self._wait * 2)
 +      elif os.path.exists(self._path):
-+        self._process = subprocess.Popen([sys.executable, "-m", "openpilot.sunnypilot.selfdrive.ui.trip_upload"],
++        self._process = subprocess.Popen([sys.executable, "-m", f"openpilot.sunnypilot.selfdrive.ui.{self._program}"],
 +                                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 +    except Exception:  # an extra must never take the interface down with it
 +      cloudlog.exception("trip starter: switched off after an error")
 +      self._enabled = False
 diff --git a/openpilot/sunnypilot/selfdrive/ui/trip_upload.py b/openpilot/sunnypilot/selfdrive/ui/trip_upload.py
 new file mode 100644
-index 0000000..f1a3978
+index 0000000..669dedb
 --- /dev/null
 +++ b/openpilot/sunnypilot/selfdrive/ui/trip_upload.py
 @@ -0,0 +1,376 @@
@@ -7197,7 +7763,7 @@ index 0000000..f1a3978
 +
 +  def left(self, most):
 +    day = time.strftime("%Y-%m-%d", time.gmtime())  # the site counts by this day, too
-+    if self.sent["day"] != day:
++    if self.sent["day"] is None or self.sent["day"] < day:  # after a start the clock is months behind, until it is online
 +      self.sent["day"], self.sent["count"] = day, 0
 +    return most - self.sent["count"]
 +
@@ -7409,10 +7975,10 @@ index 0000000..f1a3978
 +  main()
 diff --git a/openpilot/sunnypilot/selfdrive/ui/update_notes.py b/openpilot/sunnypilot/selfdrive/ui/update_notes.py
 new file mode 100644
-index 0000000..46c667b
+index 0000000..44dec27
 --- /dev/null
 +++ b/openpilot/sunnypilot/selfdrive/ui/update_notes.py
-@@ -0,0 +1,97 @@
+@@ -0,0 +1,98 @@
 +"""
 +Copyright (c) 2021-, sunnypilot, and a number of other contributors.
 +
@@ -7434,6 +8000,7 @@ index 0000000..46c667b
 +from openpilot.common.swaglog import cloudlog
 +
 +NOTES = (
++  (7, ("Live data for A Better Routeplanner, if you connect your account", "Without it, nothing is sent")),
 +  (6, ("More from the car for your own site, if you set one up", "Where the energy went, cell voltages, battery heating")),
 +  (5, ("Your trips on a site of your own, if you set one up", "Without one, nothing is uploaded")),
 +  (4, ("Your trips: on a day with several stops, all your drives together", "In the recap, and on the home screen until the next day")),
