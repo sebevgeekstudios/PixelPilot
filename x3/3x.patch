@@ -67,7 +67,7 @@ index 504a264..6175701 100644
        msg = messaging.new_message(service, valid=True)
        self._pm.send(service, msg)
 diff --git a/openpilot/selfdrive/ui/layouts/onboarding.py b/openpilot/selfdrive/ui/layouts/onboarding.py
-index 4e6634f..348cfdf 100644
+index 6db348e..9939a5c 100644
 --- a/openpilot/selfdrive/ui/layouts/onboarding.py
 +++ b/openpilot/selfdrive/ui/layouts/onboarding.py
 @@ -3,6 +3,7 @@ from enum import IntEnum
@@ -78,7 +78,7 @@ index 4e6634f..348cfdf 100644
  from openpilot.system.ui.widgets import Widget
  from openpilot.system.ui.widgets.button import Button, ButtonStyle
  from openpilot.system.ui.widgets.label import Label
-@@ -28,7 +29,7 @@ class TermsPage(Widget):
+@@ -30,7 +31,7 @@ class TermsPage(Widget):
      self._on_accept = on_accept
      self._on_decline = on_decline
  
@@ -87,7 +87,7 @@ index 4e6634f..348cfdf 100644
      self._desc = Label(tr("You must accept the Terms of Service to use sunnypilot. Read the latest terms at https://sunnypilot.ai/terms before continuing."),
                         font_size=90, font_weight=FontWeight.MEDIUM, text_alignment=TextAlignment.LEFT)
  
-@@ -39,7 +40,8 @@ class TermsPage(Widget):
+@@ -41,7 +42,8 @@ class TermsPage(Widget):
      welcome_x = self._rect.x + 95
      welcome_y = self._rect.y + 165
      welcome_rect = rl.Rectangle(welcome_x, welcome_y, self._rect.width - welcome_x, 90)
@@ -142,10 +142,10 @@ index e4bc928..ae5ef37 100644
        self._install_btn.action_item.set_value(new_desc)
        self._install_btn.set_description(new_release_notes)
 diff --git a/openpilot/selfdrive/ui/layouts/sidebar.py b/openpilot/selfdrive/ui/layouts/sidebar.py
-index 9d36db9..76ba348 100644
+index a99ac0d..ad34231 100644
 --- a/openpilot/selfdrive/ui/layouts/sidebar.py
 +++ b/openpilot/selfdrive/ui/layouts/sidebar.py
-@@ -166,7 +166,7 @@ class Sidebar(Widget, SidebarSP):
+@@ -168,7 +168,7 @@ class Sidebar(Widget, SidebarSP):
  
      # Home/Flag button
      flag_pressed = mouse_down and rl.check_collision_point_rec(rl.Vector2(mouse_pos.x, mouse_pos.y), HOME_BTN)
@@ -154,7 +154,7 @@ index 9d36db9..76ba348 100644
      button_pos = rl.Vector2(HOME_BTN.x, HOME_BTN.y)
      icon_opacity = 1.0
  
-@@ -222,6 +222,10 @@ class Sidebar(Widget, SidebarSP):
+@@ -224,6 +224,10 @@ class Sidebar(Widget, SidebarSP):
  
    def _draw_metric(self, rect: rl.Rectangle, metric: MetricData, y: float):
      metric_rect = rl.Rectangle(rect.x + METRIC_MARGIN, y, METRIC_WIDTH, METRIC_HEIGHT)
@@ -1963,10 +1963,10 @@ index 0000000..a6b50fb
 +    super().show_event()
 +    self._scroller.show_event()
 diff --git a/openpilot/selfdrive/ui/sunnypilot/layouts/settings/settings.py b/openpilot/selfdrive/ui/sunnypilot/layouts/settings/settings.py
-index 2091d3d..ecc38a5 100644
+index 42b4e1d..7a18bc4 100644
 --- a/openpilot/selfdrive/ui/sunnypilot/layouts/settings/settings.py
 +++ b/openpilot/selfdrive/ui/sunnypilot/layouts/settings/settings.py
-@@ -18,6 +18,7 @@ from openpilot.selfdrive.ui.sunnypilot.layouts.settings.display import DisplayLa
+@@ -19,6 +19,7 @@ from openpilot.selfdrive.ui.sunnypilot.layouts.settings.display import DisplayLa
  from openpilot.selfdrive.ui.sunnypilot.layouts.settings.models import ModelsLayout
  from openpilot.selfdrive.ui.sunnypilot.layouts.settings.network import NetworkUISP
  from openpilot.selfdrive.ui.sunnypilot.layouts.settings.osm import OSMLayout
@@ -1974,16 +1974,16 @@ index 2091d3d..ecc38a5 100644
  from openpilot.selfdrive.ui.sunnypilot.layouts.settings.software import SoftwareLayoutSP
  from openpilot.selfdrive.ui.sunnypilot.layouts.settings.steering import SteeringLayout
  from openpilot.selfdrive.ui.sunnypilot.layouts.settings.sunnylink import SunnylinkLayout
-@@ -50,6 +51,7 @@ PanelType = IntEnum(
-     "NAVIGATION",
+@@ -52,6 +53,7 @@ PanelType = IntEnum(
      "TRIPS",
      "VEHICLE",
+     "BLUETOOTH",
 +    "PIXELPILOT",
    ],
    start=0,
  )
-@@ -114,6 +116,7 @@ class SettingsLayoutSP(OP.SettingsLayout):
-       PanelType.NETWORK: PanelInfo(tr_noop("Network"), NetworkUISP(wifi_manager), icon="icons/network.png"),
+@@ -117,6 +119,7 @@ class SettingsLayoutSP(OP.SettingsLayout):
+       PanelType.BLUETOOTH: PanelInfo(tr_noop("Bluetooth"), BluetoothLayout(), icon="../../sunnypilot/selfdrive/assets/offroad/icon_bluetooth.png"),
        PanelType.SUNNYLINK: PanelInfo(tr_noop("sunnylink"), SunnylinkLayout(), icon="icons/wifi_strength_full.png"),
        PanelType.TOGGLES: PanelInfo(tr_noop("Toggles"), TogglesLayout(), icon="../../sunnypilot/selfdrive/assets/offroad/icon_toggle.png"),
 +      PanelType.PIXELPILOT: PanelInfo(tr_noop("PixelPilot"), PixelPilotLayout(), icon="icons/road.png"),
@@ -1991,13 +1991,13 @@ index 2091d3d..ecc38a5 100644
        PanelType.MODELS: PanelInfo(tr_noop("Models"), ModelsLayout(), icon="../../sunnypilot/selfdrive/assets/offroad/icon_models.png"),
        PanelType.STEERING: PanelInfo(tr_noop("Steering"), SteeringLayout(), icon="../../sunnypilot/selfdrive/assets/offroad/icon_lateral.png"),
 diff --git a/openpilot/selfdrive/ui/sunnypilot/layouts/sidebar.py b/openpilot/selfdrive/ui/sunnypilot/layouts/sidebar.py
-index d768334..dfe3575 100644
+index b0a9c6d..189558e 100644
 --- a/openpilot/selfdrive/ui/sunnypilot/layouts/sidebar.py
 +++ b/openpilot/selfdrive/ui/sunnypilot/layouts/sidebar.py
-@@ -11,8 +11,9 @@ import time
- from dataclasses import dataclass
+@@ -12,8 +12,9 @@ from dataclasses import dataclass
  from openpilot.selfdrive.ui.ui_state import ui_state, ChestnutState
  from openpilot.sunnypilot.sunnylink.api import UNREGISTERED_SUNNYLINK_DONGLE_ID
+ from openpilot.sunnypilot.system.ble.connect_phone import phone_indicator, read_status
 -from openpilot.system.ui.lib.application import gui_app
 -from openpilot.system.ui.lib.multilang import tr_noop
 +from openpilot.system.ui.lib.application import gui_app, FontWeight
@@ -2006,7 +2006,7 @@ index d768334..dfe3575 100644
  
  
  PING_TIMEOUT_NS = 80_000_000_000  # 80 seconds in nanoseconds
-@@ -39,6 +40,8 @@ class Colors:
+@@ -45,6 +46,8 @@ class Colors:
    DISABLED = rl.Color(128, 128, 128, 255)
  
    # UI elements
@@ -2015,7 +2015,7 @@ index d768334..dfe3575 100644
    METRIC_BORDER = rl.Color(255, 255, 255, 85)
    BUTTON_NORMAL = rl.WHITE
    BUTTON_PRESSED = rl.Color(255, 255, 255, 166)
-@@ -105,6 +108,18 @@ class SidebarSP:
+@@ -124,6 +127,18 @@ class SidebarSP:
      y = HOME_BTN.y + (HOME_BTN.height - icon.height) / 2
      return icon, rl.Vector2(x, y), opacity
  
@@ -4320,15 +4320,16 @@ index 0000000..e0946cc
 +if __name__ == "__main__":
 +  unittest.main()
 diff --git a/openpilot/selfdrive/ui/sunnypilot/ui_state.py b/openpilot/selfdrive/ui/sunnypilot/ui_state.py
-index 2fe4147..11fd8ca 100644
+index 33c5e88..635eb34 100644
 --- a/openpilot/selfdrive/ui/sunnypilot/ui_state.py
 +++ b/openpilot/selfdrive/ui/sunnypilot/ui_state.py
-@@ -13,8 +13,14 @@ from opendbc.sunnypilot.car.interfaces import has_bsm
+@@ -13,9 +13,15 @@ from opendbc.sunnypilot.car.interfaces import has_bsm
  from openpilot.common.params import Params
  from openpilot.selfdrive.ui.sunnypilot.layouts.settings.display import OnroadBrightness
  from openpilot.sunnypilot.models.helpers import ACTIVE_BUNDLE_KEYS, get_active_source
 +from openpilot.sunnypilot.selfdrive.ui.drive_memory import DriveMemory
 +from openpilot.sunnypilot.selfdrive.ui.driving_notes import DrivingNotes
+ from openpilot.sunnypilot.selfdrive.ui.engagement import engagement_status
 +from openpilot.sunnypilot.selfdrive.ui.park_wait import ParkWait
 +from openpilot.sunnypilot.selfdrive.ui.pixel_options import PixelOptions
  from openpilot.sunnypilot.sunnylink.sunnylink_state import SunnylinkState
@@ -4337,7 +4338,7 @@ index 2fe4147..11fd8ca 100644
 +from openpilot.system.ui.sunnypilot.widgets.pixel_screen_saver import PixelScreenSaver
  from openpilot.system.ui.sunnypilot.widgets.screen_saver import ScreenSaverSP
  
- OpenpilotState = log.SelfdriveState.OpenpilotState
+ MADSState = custom.ModularAssistiveDrivingSystem.ModularAssistiveDrivingSystemState
 @@ -32,6 +38,7 @@ class OnroadTimerStatus(Enum):
  class UIStateSP:
    CP: "car.CarParams | None"
