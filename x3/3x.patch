@@ -4368,10 +4368,10 @@ index 0000000..4f22409
 +  unittest.main()
 diff --git a/openpilot/selfdrive/ui/sunnypilot/tests/test_trip_upload.py b/openpilot/selfdrive/ui/sunnypilot/tests/test_trip_upload.py
 new file mode 100644
-index 0000000..ab218e8
+index 0000000..4ee7218
 --- /dev/null
 +++ b/openpilot/selfdrive/ui/sunnypilot/tests/test_trip_upload.py
-@@ -0,0 +1,477 @@
+@@ -0,0 +1,569 @@
 +"""
 +Copyright (c) 2021-, sunnypilot, and a number of other contributors.
 +
@@ -4409,12 +4409,22 @@ index 0000000..ab218e8
 +class Site:
 +  """Stands in for the site. It keeps what it gets."""
 +  def __init__(self):
-+    self.files, self.asked, self.answer = {}, [], 200
++    self.files, self.asked, self.reports, self.answer, self.old = {}, [], [], 200, False
 +    site = self
 +
 +    class Handler(BaseHTTPRequestHandler):
 +      def do_PUT(self):
 +        body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
++        if self.path == "/state.json":  # apart from the rest, which is about the trips
++          if site.old:
++            self.send_response(404)
++            self.end_headers()
++            return
++          if site.answer == 200:
++            site.reports.append(json.loads(gzip.decompress(body)))
++          self.send_response(site.answer)
++          self.end_headers()
++          return
 +        site.asked.append((self.command, self.path[1:-5], self.headers["Authorization"]))
 +        if site.answer == 200 and self.command == "PUT":
 +          site.files[self.path[1:-5]] = gzip.decompress(body)
@@ -4640,6 +4650,88 @@ index 0000000..ab218e8
 +      self.run_out(worker)
 +      self.assertTrue(worker.synced)
 +      self.assertEqual(self.store.usable()[0]["version"], trip_maker.VERSION)
++
++
++class TestReports(WithSite):
++  def test_catching_up_after_parking(self):
++    for n in range(3):
++      self.record(ROUTE, n)
++    worker = self.worker()
++    worker.step()
++    self.now += 60
++    self.run_out(worker)
++    self.assertEqual(self.site.reports, [{"driving": False, "done": False, "left": 2}, {"driving": False, "done": False, "left": 1},
++                                         {"driving": False, "done": True, "left": 0}])
++
++  def test_a_minute_that_was_only_just_finished_counts(self):
++    self.record(ROUTE, 0)
++    path = self.record(ROUTE, 1, old=1)
++    locked = self.record(ROUTE, 2, lock=True, old=1)
++    self.record(ROUTE, 3, lock=True, old=9999)  # the power went, months ago
++    worker = self.worker()
++    self.run_out(worker)
++    self.assertEqual(self.site.reports[-1], {"driving": False, "done": False, "left": 2})
++    os.remove(locked[:-len("zst")] + "lock")
++    for p in (path, locked):
++      os.utime(p, (trip_upload.wall_time() - 100,) * 2)
++    self.now += 60
++    self.run_out(worker)
++    self.assertEqual(self.site.reports[-1], {"driving": False, "done": True, "left": 0})
++
++  def test_a_sign_of_life_now_and_then(self):
++    self.record(ROUTE, 0)
++    worker = self.worker()
++    self.run_out(worker)
++    count = len(self.site.reports)
++    self.now += 300
++    worker.step()
++    self.assertEqual(len(self.site.reports), count)
++    self.now += 301
++    worker.step()
++    self.assertEqual(len(self.site.reports), count + 1)
++
++  def test_a_drive_begins(self):
++    self.record(ROUTE, 0)
++    worker = self.worker()
++    self.run_out(worker)
++    count, self.parked = len(self.site.reports), False
++    worker.step()
++    self.assertEqual(len(self.site.reports), count)  # not if it may not send while driving
++    self.site.settings["driving"] = True
++    worker.step()
++    worker.step()
++    self.assertEqual(self.site.reports[count:], [{"driving": True, "done": False, "left": 0}])
++    self.now += 60
++    self.record(LATER, 0)
++    worker.step()
++    self.assertEqual(len(self.site.reports), count + 1)  # the drive itself went out
++    self.assertIn("live", self.site.files)
++
++  def test_what_it_cannot_read_is_not_waited_for(self):
++    self.record(ROUTE, 0)
++    self.record(ROUTE, 1)
++    good = self.worker().reader
++
++    def reader(path):
++      if path.endswith("--0/rlog.zst"):
++        raise ValueError
++      return good(path)
++    self.run_out(self.worker(reader=reader))
++    self.assertEqual(self.site.reports[-1], {"driving": False, "done": True, "left": 0})
++
++  def test_a_site_that_does_not_know_them(self):
++    self.site.old = True
++    self.record(ROUTE, 0)
++    worker = self.worker()
++    self.run_out(worker)
++    self.assertEqual((worker.synced, worker.trouble), (True, None))
++    self.assertIn("app", self.site.files)
++
++  def test_hot(self):
++    self.record(ROUTE, 0)
++    with mock.patch.object(trip_upload, "hottest", return_value=70.0):
++      self.worker().step()
++    self.assertEqual(self.site.reports, [{"driving": False, "done": False, "left": 1}])
 +
 +
 +class TestStore(WithSite):
@@ -7593,10 +7685,10 @@ index 0000000..f6bf304
 +      self._enabled = False
 diff --git a/openpilot/sunnypilot/selfdrive/ui/trip_upload.py b/openpilot/sunnypilot/selfdrive/ui/trip_upload.py
 new file mode 100644
-index 0000000..669dedb
+index 0000000..f9a84b5
 --- /dev/null
 +++ b/openpilot/sunnypilot/selfdrive/ui/trip_upload.py
-@@ -0,0 +1,376 @@
+@@ -0,0 +1,430 @@
 +"""
 +Copyright (c) 2021-, sunnypilot, and a number of other contributors.
 +
@@ -7609,7 +7701,8 @@ index 0000000..669dedb
 +It is a program of its own, started by the interface. It gets only the processor time that nothing else wants, reads only
 +recordings that are finished, and listens to none of the messages that the driving software sends. Each finished minute is
 +boiled down and kept in /data/pixelpilot. While you drive, if you switched that on, one small file with the drive so far goes
-+out each minute. The whole trip follows when you have parked.
++out each minute. The whole trip follows when you have parked. A few words go along about how far it is, so the site can say
++if it has everything, and if the device can be reached.
 +"""
 +import argparse
 +import glob
@@ -7639,6 +7732,8 @@ index 0000000..669dedb
 +LOOK = 5.0                   # seconds between looks for something to do
 +SETTLED = 15.0               # seconds a recording has not changed
 +LIVE_EVERY = 55.0            # seconds
++TELL_EVERY, TELL_PARKED = 55.0, 600.0  # seconds between two reports of how far it is: while there is work, and without
++GONE = 120.0                 # seconds. A recording that is still locked after this was cut off by the power
 +LIVE_MOST, MOST = 800, 950   # uploads in a day. The free plan of the site allows 1000
 +HOT_PARKED, HOT_DRIVING = 65, 85  # degrees. Above 75 a parked 3X will not start a drive
 +LEAST_MEMORY = 500           # MB
@@ -7754,6 +7849,20 @@ index 0000000..669dedb
 +  return sorted(found)
 +
 +
++def coming(root, have, now):
++  """How many recorded minutes are not in the store yet, with those that were finished only just now."""
++  settled, count = {path for _, _, path in finished(root, have, now)}, 0
++  for path in glob.glob(os.path.join(root, "*", "rlog.zst")):
++    m = re.fullmatch(r"([0-9a-f]{8})--([0-9a-f]+)--(\d+)", os.path.basename(os.path.dirname(path)))
++    if m is None or int(m[3]) in have.get(f"{m[1]}-{m[2]}", ()):
++      continue
++    try:
++      count += path in settled or now - os.stat(path).st_mtime < GONE
++    except OSError:
++      pass
++  return count
++
++
 +class Uploader:
 +  def __init__(self, s, store, state=None):
 +    self.s, self.store = s, store
@@ -7785,11 +7894,18 @@ index 0000000..669dedb
 +      self.sent["files"][name] = mark
 +      save(self.path, self.sent)
 +
++  def tell(self, report):
++    """How far it is, so the site can say if it has everything."""
++    self.send("state", gzip.compress(json.dumps(report, separators=(",", ":")).encode(), 9, mtime=0))
++    save(self.path, self.sent)
++
 +  def live(self, route):
++    """True when it was sent. It is not before this is a drive."""
 +    data = trip_maker.live(self.store.minutes(route), self.store.usable())
 +    if data is not None:
 +      self.send("live", gzip.compress(json.dumps(data, separators=(",", ":")).encode(), 9, mtime=0), most=LIVE_MOST)
 +      save(self.path, self.sent)
++    return data is not None or None
 +
 +  def everything(self, keep_going=lambda: True):
 +    """Brings the site up to date. True when it is; what was sent before an interruption is not sent again."""
@@ -7888,19 +8004,48 @@ index 0000000..669dedb
 +  def __init__(self, uploader, root=RECORDINGS, reader=read, is_parked=parked, clock=time.monotonic):
 +    self.uploader, self.store, self.root, self.reader, self.is_parked, self.clock = uploader, uploader.store, root, reader, is_parked, clock
 +    self.failed, self.synced, self.live_at, self.wait, self.not_before, self.trouble = {}, False, float("-inf"), 0.0, float("-inf"), None
++    self.told, self.told_at = None, float("-inf")
 +
 +  def held_up(self, is_parked):
 +    if hottest() > (HOT_PARKED if is_parked else HOT_DRIVING):
 +      return "hot"
 +    return "memory" if free_memory() < LEAST_MEMORY else None
 +
++  def tell(self, is_parked, late=False):
++    """Reports to the site when something changed, and now and then. late: the drive was not sent this time, so this is the sign of life."""
++    if self.clock() < self.not_before:
++      return
++    left = coming(self.root, self.store.have, wall_time()) - sum(n >= TRIES for path, n in self.failed.items() if os.path.exists(path)) if is_parked else 0
++    done = is_parked and self.synced and left <= 0
++    kind, since = (is_parked, done), self.clock() - self.told_at
++    if kind == self.told and not late and since < (TELL_EVERY if is_parked and not done else TELL_PARKED if is_parked else float("inf")):
++      return
++    report = {"driving": not is_parked, "done": done, "left": max(0, left)}
++
++    def send():
++      try:
++        self.uploader.tell(report)
++      except urllib.error.HTTPError as e:
++        if e.code != 404:  # an older site does not know these. That must not hold up the trips
++          raise
++      return True
++    if self.online(send):
++      self.told, self.told_at = kind, self.clock()
++
 +  def step(self):
 +    """Does one piece of work. False when there is nothing to do now."""
 +    is_parked = self.is_parked()
 +    if not is_parked and not self.uploader.s.get("driving"):
 +      return False
-+    self.trouble = self.held_up(is_parked)
-+    if self.trouble:
++    busy = self.work(is_parked)
++    if is_parked == self.is_parked() and (self.synced or self.told is not None or busy or self.trouble == "hot" or not is_parked):
++      self.tell(is_parked)
++    return busy
++
++  def work(self, is_parked):
++    held_up = self.held_up(is_parked)
++    self.trouble = held_up or (self.trouble if self.clock() < self.not_before else None)  # what went wrong counts until the next try
++    if held_up:
 +      return False
 +    todo = [x for x in finished(self.root, self.store.have, wall_time()) if self.failed.get(x[2], 0) < TRIES]
 +    if todo:
@@ -7915,7 +8060,8 @@ index 0000000..669dedb
 +        self.trouble = f"could not read a recording ({type(e).__name__})"
 +      if not is_parked and self.failed.get(path) is None and self.clock() - self.live_at >= LIVE_EVERY:
 +        self.live_at = self.clock()
-+        self.online(lambda: self.uploader.live(route))
++        if self.online(lambda: self.uploader.live(route)) is None:
++          self.tell(False, late=True)
 +      return True
 +    if is_parked and not self.synced and self.clock() >= self.not_before:
 +      self.synced = bool(self.online(lambda: self.uploader.everything(self.is_parked)))
@@ -7975,10 +8121,10 @@ index 0000000..669dedb
 +  main()
 diff --git a/openpilot/sunnypilot/selfdrive/ui/update_notes.py b/openpilot/sunnypilot/selfdrive/ui/update_notes.py
 new file mode 100644
-index 0000000..44dec27
+index 0000000..62f761c
 --- /dev/null
 +++ b/openpilot/sunnypilot/selfdrive/ui/update_notes.py
-@@ -0,0 +1,98 @@
+@@ -0,0 +1,99 @@
 +"""
 +Copyright (c) 2021-, sunnypilot, and a number of other contributors.
 +
@@ -8000,6 +8146,7 @@ index 0000000..44dec27
 +from openpilot.common.swaglog import cloudlog
 +
 +NOTES = (
++  (8, ("Your own site can say if your drives have arrived, if you set one up",)),
 +  (7, ("Live data for A Better Routeplanner, if you connect your account", "Without it, nothing is sent")),
 +  (6, ("More from the car for your own site, if you set one up", "Where the energy went, cell voltages, battery heating")),
 +  (5, ("Your trips on a site of your own, if you set one up", "Without one, nothing is uploaded")),
