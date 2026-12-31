@@ -4094,10 +4094,10 @@ index 0000000..04a8005
 +    assert self.watch.seconds is None
 diff --git a/openpilot/selfdrive/ui/sunnypilot/tests/test_trip_live.py b/openpilot/selfdrive/ui/sunnypilot/tests/test_trip_live.py
 new file mode 100644
-index 0000000..4f22409
+index 0000000..58cb662
 --- /dev/null
 +++ b/openpilot/selfdrive/ui/sunnypilot/tests/test_trip_live.py
-@@ -0,0 +1,268 @@
+@@ -0,0 +1,274 @@
 +"""
 +Copyright (c) 2021-, sunnypilot, and a number of other contributors.
 +
@@ -4267,6 +4267,12 @@ index 0000000..4f22409
 +      "utc": NOON + 103, "soc": 80.5, "power": 14.0, "speed": 72.0, "lat": 10.5, "lon": 20.5, "elevation": 90.0, "voltage": 700, "current": 20.0,
 +      "batt_temp": 17.0, "ext_temp": 10.0, "odometer": 144890.6, "est_battery_range": 161, "is_parked": 0, "is_charging": 0, "is_dcfc": 0})
 +
++  def test_no_range_while_the_car_starts(self):
++    drive = self.drive(events(100, 3))
++    m = log.Event.new_message(logMonoTime=int(103e9), can=[{"address": 0x315, "dat": bytes(32), "src": 1}])
++    drive.add(m.as_reader())
++    self.assertEqual(drive.point(NOON + 200)["est_battery_range"], 161)
++
 +  def test_never_in_the_future(self):
 +    self.assertEqual(self.drive(events(100, 3)).point(NOON + 50)["utc"], NOON + 50)
 +
@@ -4368,10 +4374,10 @@ index 0000000..4f22409
 +  unittest.main()
 diff --git a/openpilot/selfdrive/ui/sunnypilot/tests/test_trip_upload.py b/openpilot/selfdrive/ui/sunnypilot/tests/test_trip_upload.py
 new file mode 100644
-index 0000000..4ee7218
+index 0000000..0393367
 --- /dev/null
 +++ b/openpilot/selfdrive/ui/sunnypilot/tests/test_trip_upload.py
-@@ -0,0 +1,569 @@
+@@ -0,0 +1,581 @@
 +"""
 +Copyright (c) 2021-, sunnypilot, and a number of other contributors.
 +
@@ -4834,6 +4840,7 @@ index 0000000..4ee7218
 +    self.assertEqual(trip_signals.decode(0x2FA, BATTERY), {"cell_lo": 3.8, "cell_hi": 3.82, "v12": 13.9})
 +    self.assertEqual(trip_signals.decode(0x250, message(32, w20=-2560, b19=62, b23=70)), {"wheels": -10, "heat_1": 22, "heat_2": 30})
 +    self.assertEqual(trip_signals.decode(0x315, message(32, w3=193 << 4)), {"range": 193})
++    self.assertEqual(trip_signals.decode(0x315, message(32)), {})
 +
 +  def test_nothing_while_the_car_starts_or_from_a_short_message(self):
 +    for address in (0x2FA, 0x250, 0x10A, 0x255):
@@ -4874,6 +4881,17 @@ index 0000000..4ee7218
 +    page = trip_maker.page(app["trips"][0], [trip_maker.rows_of([old, new])])
 +    self.assertEqual((len(page["wheels"]), page["wheels"][0], page["wheels"][-1]), (120, None, 14.0))
 +    self.assertNotIn("humid", page)  # not one value, so not sent
++
++
++class TestRange(unittest.TestCase):
++  def test_the_last_one_before_the_car_turned_off(self):
++    minute = made(ROUTE, 0)
++    cols = minute["cols"]
++    k = cols.index("range")
++    minute["rows"] = [[(184 if 2 <= i < len(minute["rows"]) - 1 else 0) if j == k else x for j, x in enumerate(r)] for i, r in enumerate(minute["rows"])]
++    rows = trip_maker.rows_of([minute])
++    self.assertNotIn(0, [r["range"] for r in rows])
++    self.assertEqual(trip_maker.first(rows, "range", True), 184)
 +
 +
 +class TestReader(unittest.TestCase):
@@ -6800,7 +6818,7 @@ index 0000000..c097520
 +            self._behind_a_car > CAR_AHEAD_SHARE * self._crawled)
 diff --git a/openpilot/sunnypilot/selfdrive/ui/trip_live.py b/openpilot/sunnypilot/selfdrive/ui/trip_live.py
 new file mode 100644
-index 0000000..b0350e8
+index 0000000..43c6d4b
 --- /dev/null
 +++ b/openpilot/sunnypilot/selfdrive/ui/trip_live.py
 @@ -0,0 +1,269 @@
@@ -6979,8 +6997,8 @@ index 0000000..b0350e8
 +      self.put(t, cabin_temp=b[21] / 2 - 40)
 +    elif address == 0x225 and len(b) > 11:
 +      self.put(t, odometer=round(int.from_bytes(b[9:12], "little") / 10, 1))
-+    elif address == 0x315 and len(b) > 4:
-+      self.put(t, est_battery_range=round(trip_signals.decode(address, b)["range"] * MILE))
++    elif address == 0x315 and (found := trip_signals.decode(address, b)):
++      self.put(t, est_battery_range=round(found["range"] * MILE))
 +
 +  def point(self, now):
 +    """What ABRP gets: metric, and power is above zero when the battery gives it. None without a battery level of this moment."""
@@ -7075,10 +7093,10 @@ index 0000000..b0350e8
 +  main()
 diff --git a/openpilot/sunnypilot/selfdrive/ui/trip_maker.py b/openpilot/sunnypilot/selfdrive/ui/trip_maker.py
 new file mode 100644
-index 0000000..69a2eed
+index 0000000..aa456df
 --- /dev/null
 +++ b/openpilot/sunnypilot/selfdrive/ui/trip_maker.py
-@@ -0,0 +1,354 @@
+@@ -0,0 +1,356 @@
 +"""
 +Copyright (c) 2021-, sunnypilot, and a number of other contributors.
 +
@@ -7101,7 +7119,7 @@ index 0000000..69a2eed
 +except ImportError:  # on a computer, next to this file
 +  import trip_signals
 +
-+VERSION = 2                 # one higher when the pages change, so all of them are made again
++VERSION = 3                 # one higher when the pages change, so all of them are made again
 +MILE = 1609.344
 +NEW_TRIP = 6 * 3600         # a longer break than this starts a new trip
 +CHARGE_KW, CHARGE_S = -2.0, 60
@@ -7153,6 +7171,8 @@ index 0000000..69a2eed
 +  for t, r in sorted(seconds.items()):
 +    if r["out"] == -40:  # the first moments after a start have no real values yet
 +      r["out"] = None
++    if r.get("range") == 0:  # the same, and as the car turns off. Newer recordings leave it out themselves
++      r["range"] = None
 +    if r["volt"] is not None and r["volt"] < 550:
 +      r["volt"] = r["kw"] = r["kw_max"] = r["kw_min"] = None
 +    for k in HOLD:  # sent less often than once a second
@@ -7550,10 +7570,10 @@ index 0000000..0f194e8
 +  return clock, out, {t: {f"{a:x}": b.hex() for a, b in sorted(x.items())} for t, x in raw.items() if len(x) > 50}
 diff --git a/openpilot/sunnypilot/selfdrive/ui/trip_signals.py b/openpilot/sunnypilot/selfdrive/ui/trip_signals.py
 new file mode 100644
-index 0000000..2f0a31d
+index 0000000..c87cc76
 --- /dev/null
 +++ b/openpilot/sunnypilot/selfdrive/ui/trip_signals.py
-@@ -0,0 +1,73 @@
+@@ -0,0 +1,78 @@
 +"""
 +Copyright (c) 2021-, sunnypilot, and a number of other contributors.
 +
@@ -7584,13 +7604,18 @@ index 0000000..2f0a31d
 +  return {"rpm": s16(b, 3), "heat_3": b[13] - 40, "heat_4": b[12] - 40} if b[13] else {}
 +
 +
++def _range(b):  # miles, as on the dash. The car says 0 while it starts and as it turns off
++  miles = u16(b, 3) >> 4
++  return {"range": miles} if miles else {}
++
++
 +MORE = {
 +  0x2FA: _cells,
 +  0x250: _drive,
 +  0x10A: _motor,
 +  0x255: lambda b: {"heat_dc": b[12] - 100} if b[10] else {},
 +  0x25A: lambda b: {"left": round(u16(b, 12) * 0.00212, 2), "spent": u16(b, 30) / 10},  # kWh: left in the battery, and used since the start
-+  0x315: lambda b: {"range": u16(b, 3) >> 4},  # miles, as on the dash
++  0x315: _range,
 +  0x330: lambda b: {"to_full": u16(b, 8) // 60, "to_80": u16(b, 10) // 60},  # minutes at a fast charger
 +  0x360: lambda b: {"loop": b[28], "ac": b[14]},  # degrees of what warms the battery, and how hard the compressor works
 +  0x31A: lambda b: {"humid": b[14] / 2},
@@ -8121,10 +8146,10 @@ index 0000000..f9a84b5
 +  main()
 diff --git a/openpilot/sunnypilot/selfdrive/ui/update_notes.py b/openpilot/sunnypilot/selfdrive/ui/update_notes.py
 new file mode 100644
-index 0000000..62f761c
+index 0000000..edfc806
 --- /dev/null
 +++ b/openpilot/sunnypilot/selfdrive/ui/update_notes.py
-@@ -0,0 +1,99 @@
+@@ -0,0 +1,100 @@
 +"""
 +Copyright (c) 2021-, sunnypilot, and a number of other contributors.
 +
@@ -8146,6 +8171,7 @@ index 0000000..62f761c
 +from openpilot.common.swaglog import cloudlog
 +
 +NOTES = (
++  (9, ("Your own site keeps the last range from the dash, not the 0 the car sends as it turns off",)),
 +  (8, ("Your own site can say if your drives have arrived, if you set one up",)),
 +  (7, ("Live data for A Better Routeplanner, if you connect your account", "Without it, nothing is sent")),
 +  (6, ("More from the car for your own site, if you set one up", "Where the energy went, cell voltages, battery heating")),
