@@ -4374,10 +4374,10 @@ index 0000000..58cb662
 +  unittest.main()
 diff --git a/openpilot/selfdrive/ui/sunnypilot/tests/test_trip_upload.py b/openpilot/selfdrive/ui/sunnypilot/tests/test_trip_upload.py
 new file mode 100644
-index 0000000..0393367
+index 0000000..0b7e84c
 --- /dev/null
 +++ b/openpilot/selfdrive/ui/sunnypilot/tests/test_trip_upload.py
-@@ -0,0 +1,581 @@
+@@ -0,0 +1,623 @@
 +"""
 +Copyright (c) 2021-, sunnypilot, and a number of other contributors.
 +
@@ -4820,6 +4820,48 @@ index 0000000..0393367
 +  def test_moving_the_car_is_not_a_drive(self):
 +    self.assertIsNone(trip_maker.live([made(ROUTE, 0, speed=1)], []))
 +    self.assertEqual(trip_maker.combine([trip_maker.digest(ROUTE, [made(ROUTE, 0, speed=1)])])["trips"], [])
++
++
++class TestHealth(unittest.TestCase):
++  def drive(self, **more):
++    return {"start": 12.8, "charging": 14.2, "tires": [35, 35, 36, 36], "cold": True, "cells": 10, **more}
++
++  def states(self, health):
++    return {k: w["state"] for k, w in trip_maker.watch(health).items()}
++
++  def test_out_of_a_recording(self):
++    minute = made(ROUTE, 0)
++    k, tires = minute["cols"].index("v12"), [minute["cols"].index(t) for t in trip_maker.TIRES]
++    for i, r in enumerate(minute["rows"]):
++      r[k] = 12.4 if i == 0 else 14.2
++      for t in tires:
++        r[t] = 33 if i > 20 else None
++    rows = trip_maker.rows_of([minute])
++    self.assertEqual(trip_maker.health_of(rows, True), {"start": 12.4, "charging": 14.2, "tires": [33] * 4, "out": 12.0})
++    self.assertIsNone(trip_maker.health_of(rows, False)["start"])
++    self.assertIsNone(trip_maker.health_of(rows[1:], True)["start"])  # it was charging already
++    later = [made(LATER, 0, NOON + 4 * 3600) | {"rows": minute["rows"]}]
++    app = trip_maker.combine(json.loads(json.dumps([trip_maker.digest(ROUTE, [minute]), trip_maker.digest(LATER, later)])))
++    self.assertEqual([h["cold"] for h in app["health"]], [False, True])  # the first one may have been warm
++
++  def test_it_learns_first(self):
++    self.assertEqual(self.states([]), dict.fromkeys(("v12", "tires", "cells"), "learning"))
++    self.assertEqual(self.states([self.drive()] * 7), {"v12": "learning", "tires": "ok", "cells": "ok"})
++    self.assertEqual(self.states([self.drive()] * 10), dict.fromkeys(("v12", "tires", "cells"), "ok"))
++
++  def test_twice_in_a_row(self):
++    for name, worse in (("v12", {"start": 11.9}), ("tires", {"tires": [35, 31, 36, 36]}), ("cells", {"cells": 50})):
++      self.assertEqual(self.states([self.drive()] * 10 + [self.drive(**worse)])[name], "ok")
++      self.assertEqual(self.states([self.drive()] * 10 + [self.drive(**worse)] * 2), dict.fromkeys(("v12", "tires", "cells"), "ok") | {name: "look"})
++
++  def test_all_tires_lower_is_the_weather(self):
++    self.assertEqual(self.states([self.drive()] * 10 + [self.drive(tires=[30, 30, 31, 31])] * 2)["tires"], "ok")
++
++  def test_some_things_need_no_history(self):
++    self.assertEqual(self.states([self.drive(charging=11.8)] * 2)["v12"], "look")
++    self.assertEqual(self.states([self.drive(charging=12.6)] * 2)["v12"], "learning")
++    self.assertEqual(self.states([self.drive(tires=[35, 26, 36, 36])])["tires"], "look")
++    self.assertEqual(self.states([self.drive(cells=100)] * 2)["cells"], "look")
 +
 +
 +def message(size, **at):
@@ -7093,10 +7135,10 @@ index 0000000..43c6d4b
 +  main()
 diff --git a/openpilot/sunnypilot/selfdrive/ui/trip_maker.py b/openpilot/sunnypilot/selfdrive/ui/trip_maker.py
 new file mode 100644
-index 0000000..aa456df
+index 0000000..072dc7a
 --- /dev/null
 +++ b/openpilot/sunnypilot/selfdrive/ui/trip_maker.py
-@@ -0,0 +1,356 @@
+@@ -0,0 +1,400 @@
 +"""
 +Copyright (c) 2021-, sunnypilot, and a number of other contributors.
 +
@@ -7119,7 +7161,7 @@ index 0000000..aa456df
 +except ImportError:  # on a computer, next to this file
 +  import trip_signals
 +
-+VERSION = 3                 # one higher when the pages change, so all of them are made again
++VERSION = 4                 # one higher when the pages change, so all of them are made again
 +MILE = 1609.344
 +NEW_TRIP = 6 * 3600         # a longer break than this starts a new trip
 +CHARGE_KW, CHARGE_S = -2.0, 60
@@ -7134,6 +7176,9 @@ index 0000000..aa456df
 +RAW_STEP = 60               # seconds between the raw messages shown
 +REST_MOST = 150             # voltages kept for each percent of a drive
 +WARMER = 8                  # degrees that the loop is warmer than the battery when it heats it
++RESTING = 13.2              # volts. Above this the 12 volt battery was being charged already when the recording began
++COLD_TIRES = 3 * 3600       # tires say most after standing this long
++NORMAL = {"v12": 8, "tires": 5, "cells": 5}  # this many before it knows what is normal for this car
 +LIVE_STEP = 10              # seconds between the points of the drive you are on
 +
 +
@@ -7309,6 +7354,37 @@ index 0000000..aa456df
 +  return round(1000 * sum(apart) / len(apart)) if len(apart) >= 6 else None
 +
 +
++def health_of(rows, whole):
++  """How the 12 volt battery and the tires did on one drive. whole: it has the moment the car was turned on."""
++  early = [r["v12"] for r in rows[:10] if r.get("v12") is not None] if whole else []
++  charging = [r["v12"] for r in rows if (r["v"] or 0) > .5 and r.get("v12") is not None]
++  tires = next((r for r in rows[:600] if all(r[k] is not None for k in TIRES)), None)
++  return {"start": early[0] if early and early[0] < RESTING else None, "charging": round(statistics.median(charging), 1) if len(charging) >= 6 else None,
++          "tires": [tires[k] for k in TIRES] if tires else None, "out": tires["out"] if tires else None}
++
++
++def watch(health):
++  """{name: {state, have, need}}: ok, learning, or look when something is not as it was. have: how many readings there are."""
++  def judge(name, values, bad, now=False):
++    need = NORMAL[name]
++    old, new = values[:-2], values[-2:]
++    look = now or (len(old) >= need and all(bad(x, old) for x in new))  # twice in a row, so one odd reading is not enough
++    return {"state": "look" if look else "ok" if len(old) >= need else "learning", "have": min(len(values), need + 2), "need": need + 2}
++
++  starts = [h["start"] for h in health if h["start"] is not None]
++  charging = [h["charging"] for h in health if h["charging"] is not None][-2:]
++  cold = [h["tires"] for h in health if h["cold"]]
++  latest = next((h["tires"] for h in reversed(health) if h["tires"]), None)
++  apart = [h["cells"] for h in health if h["cells"] is not None]
++
++  def lost(x, old):  # one tire against the other three, as they all change with the weather
++    def against(v, i): return v[i] - (sum(v) - v[i]) / 3
++    return any(against(x, i) < statistics.median(against(v, i) for v in old) - 2.5 for i in range(4))
++  return {"v12": judge("v12", starts, lambda x, old: x < statistics.median(old) - .6, len(charging) == 2 and max(charging) < 12.0),
++          "tires": judge("tires", cold, lost, latest is not None and min(latest) < 28),
++          "cells": judge("cells", apart, lambda x, old: x > statistics.median(old) + 30, len(apart) > 1 and min(apart[-2:]) > 80)}
++
++
 +def digest(route, minutes, rows=None):
 +  """Everything the index needs to know of one recording. None when it has no usable time."""
 +  rows = rows_of(minutes) if rows is None else rows
@@ -7326,7 +7402,8 @@ index 0000000..aa456df
 +      drives.append({"sums": sums(part), "cut": beginning and minutes[0]["n"] > 0, "amp": sum(r["amp"] or 0 for r in part) / 3600,
 +                     "idle": [sum(idle), len(idle)],
 +                     "temp": mean((r["bat_lo"] + r["bat_hi"]) / 2 for r in part if r["bat_lo"] is not None),
-+                     "ohms": resistance(part), "speed": steady(part), "rest": at_rest(part), "cells": spread(part)})
++                     "ohms": resistance(part), "speed": steady(part), "rest": at_rest(part), "cells": spread(part),
++                     "health": health_of(part, beginning and minutes[0]["n"] == 0 and not needs_raw(minutes[:1]))})
 +    beginning = False
 +  return {"version": VERSION, "route": route, "minutes": len(minutes), "start": rows[0]["t"], "end": rows[-1]["t"],
 +          "soc": [first(rows, "soc"), first(rows, "soc", True)],
@@ -7378,6 +7455,14 @@ index 0000000..aa456df
 +    c["est"] = round(stored(c["to"]) - stored(c["seen_to"]), 1) if c["to"] is not None and c["seen_to"] is not None else 0
 +  charges.sort(key=lambda c: c["start"])
 +
++  health, before = [], None
++  for d in drives:
++    h = d["health"]
++    parked = d["start"] - before if before is not None else None
++    cold = h["tires"] is not None and parked is not None and parked >= COLD_TIRES
++    health.append({"t": d["start"], **h, "cells": d["cells"], "cold": cold})
++    before = d["end"]
++
 +  groups = []
 +  for d in drives:
 +    if not groups or d["start"] - groups[-1][-1]["end"] > NEW_TRIP:
@@ -7404,6 +7489,7 @@ index 0000000..aa456df
 +  patterns = {"speed": [[mph, n, round(miles, 2), round(energy, 3)] for mph, (n, miles, energy) in sorted(speed.items()) if n >= 5],
 +              "parked_kw": round(idle / idle_seconds, 2) if idle_seconds else None, "parked_minutes": round(idle_seconds / 60)}
 +  return {"birthday": birthday, "built": round(datetime.now().timestamp()), "now": now, "trips": trips[::-1], "charges": charges, "patterns": patterns,
++          "health": health, "watch": watch(health),
 +          "battery": {"measured": measured, "cells": [[d["end"], d["cells"]] for d in drives if d["cells"] is not None],
 +                      "ah": round(amp_hours, 1), "full": round(stored(100), 1), "ohms": ohms, "rest": curve}}
 +
@@ -8146,10 +8232,10 @@ index 0000000..f9a84b5
 +  main()
 diff --git a/openpilot/sunnypilot/selfdrive/ui/update_notes.py b/openpilot/sunnypilot/selfdrive/ui/update_notes.py
 new file mode 100644
-index 0000000..edfc806
+index 0000000..aafc84b
 --- /dev/null
 +++ b/openpilot/sunnypilot/selfdrive/ui/update_notes.py
-@@ -0,0 +1,100 @@
+@@ -0,0 +1,101 @@
 +"""
 +Copyright (c) 2021-, sunnypilot, and a number of other contributors.
 +
@@ -8171,6 +8257,7 @@ index 0000000..edfc806
 +from openpilot.common.swaglog import cloudlog
 +
 +NOTES = (
++  (10, ("Your own site gets the health of your car: 12 volt battery, tires and cells",)),
 +  (9, ("Your own site keeps the last range from the dash, not the 0 the car sends as it turns off",)),
 +  (8, ("Your own site can say if your drives have arrived, if you set one up",)),
 +  (7, ("Live data for A Better Routeplanner, if you connect your account", "Without it, nothing is sent")),
