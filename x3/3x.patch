@@ -4094,10 +4094,10 @@ index 0000000..04a8005
 +    assert self.watch.seconds is None
 diff --git a/openpilot/selfdrive/ui/sunnypilot/tests/test_trip_upload.py b/openpilot/selfdrive/ui/sunnypilot/tests/test_trip_upload.py
 new file mode 100644
-index 0000000..a4fa82c
+index 0000000..14bfdc0
 --- /dev/null
 +++ b/openpilot/selfdrive/ui/sunnypilot/tests/test_trip_upload.py
-@@ -0,0 +1,395 @@
+@@ -0,0 +1,465 @@
 +"""
 +Copyright (c) 2021-, sunnypilot, and a number of other contributors.
 +
@@ -4116,7 +4116,7 @@ index 0000000..a4fa82c
 +import zstandard
 +
 +from openpilot.cereal import log
-+from openpilot.sunnypilot.selfdrive.ui import trip_maker, trip_reader, trip_upload
++from openpilot.sunnypilot.selfdrive.ui import trip_maker, trip_reader, trip_signals, trip_upload
 +from openpilot.sunnypilot.selfdrive.ui.trip_starter import AGAIN, LOOK, TripStarter
 +from openpilot.sunnypilot.selfdrive.ui.trip_upload import Store, Uploader, Worker, finished, settings
 +
@@ -4351,6 +4351,16 @@ index 0000000..a4fa82c
 +    self.assertIn("403", text)
 +
 +
++  def test_a_new_version_makes_the_trips_again(self):
++    self.record(ROUTE, 0)
++    self.run_out(self.worker())
++    with mock.patch.object(trip_maker, "VERSION", trip_maker.VERSION + 1):
++      worker = self.worker()
++      self.run_out(worker)
++      self.assertTrue(worker.synced)
++      self.assertEqual(self.store.usable()[0]["version"], trip_maker.VERSION)
++
++
 +class TestStore(WithSite):
 +  def test_the_power_went_while_writing(self):
 +    self.store.add(made(ROUTE, 0))
@@ -4431,6 +4441,66 @@ index 0000000..a4fa82c
 +  def test_moving_the_car_is_not_a_drive(self):
 +    self.assertIsNone(trip_maker.live([made(ROUTE, 0, speed=1)], []))
 +    self.assertEqual(trip_maker.combine([trip_maker.digest(ROUTE, [made(ROUTE, 0, speed=1)])])["trips"], [])
++
++
++def message(size, **at):
++  """b3=7 puts a byte there, w20=-5 two of them."""
++  data = bytearray(size)
++  for k, x in at.items():
++    i = int(k[1:])
++    data[i:i + (1 if k[0] == "b" else 2)] = x.to_bytes(1 if k[0] == "b" else 2, "little", signed=x < 0)
++  return bytes(data)
++
++
++BATTERY = message(32, w8=1500, b6=190, b7=191, b14=139, b15=160, b10=10, b11=12)  # 150 A
++VOLTS = message(32, w16=700)  # so 105 kW
++
++
++class TestSignals(unittest.TestCase):
++  def test_what_the_messages_say(self):
++    self.assertEqual(trip_signals.decode(0x2FA, BATTERY), {"cell_lo": 3.8, "cell_hi": 3.82, "v12": 13.9})
++    self.assertEqual(trip_signals.decode(0x250, message(32, w20=-2560, b19=62, b23=70)), {"wheels": -10, "heat_1": 22, "heat_2": 30})
++    self.assertEqual(trip_signals.decode(0x315, message(32, w3=193 << 4)), {"range": 193})
++
++  def test_nothing_while_the_car_starts_or_from_a_short_message(self):
++    for address in (0x2FA, 0x250, 0x10A, 0x255):
++      self.assertEqual(trip_signals.decode(address, bytes(32)), {})
++    for address in trip_signals.MORE:
++      trip_signals.decode(address, b"")
++    self.assertEqual(trip_signals.decode(0x123, bytes(32)), {})
++
++  def test_more_than_the_message_can_hold(self):
++    self.assertEqual([trip_signals.unwrapped(*x) for x in ((-126, 135), (120, 128), (-90, -88), (127, -132))], [130, 120, -90, -129])
++
++  def test_every_name_is_known(self):
++    found = {k for a in trip_signals.MORE for k in trip_signals.decode(a, bytes([200]) * 32)}
++    self.assertEqual(found, set(trip_signals.NAMES))
++
++  def test_older_recordings_are_filled_in(self):
++    minute = made(ROUTE, 0, kw=105.0, speed=30.0)
++    keep = [i for i, c in enumerate(minute["cols"]) if c not in trip_signals.NAMES]
++    old = minute | {"cols": [minute["cols"][i] for i in keep], "rows": [[r[i] for i in keep] for r in minute["rows"]]}
++    self.assertTrue(trip_maker.needs_raw([old]))
++    self.assertFalse(trip_maker.needs_raw([minute]))
++    messages = {"2fa": BATTERY.hex(), "3b5": VOLTS.hex(), "250": message(32, w20=100 * 256, b19=60, b23=60).hex(), "360": message(32, b28=40).hex()}
++    raw = [{"route": ROUTE, "n": 0, "clock": NOON, "raw": {str(t): messages for t in range(10, 61, 10)}}]
++    rows = trip_maker.rows_of([old], raw)
++    self.assertEqual([r["t"] - NOON for r in rows if r.get("wheels") is not None], [9, 19, 29, 39, 49, 59])
++    drive = trip_maker.describe(trip_maker.sums(rows))
++    self.assertEqual((drive["other"], drive["heated"]), (round(5 / 60, 2), 60))  # 5 kW for a minute
++    self.assertIsNone(trip_maker.describe(trip_maker.sums(trip_maker.rows_of([old])))["other"])  # not known is not nothing
++
++  def test_old_and_new_minutes_in_one_recording(self):
++    new = made(ROUTE, 1)
++    new["rows"] = [[14.0 if c == "wheels" else x for c, x in zip(new["cols"], r, strict=True)] for r in new["rows"]]
++    old = made(ROUTE, 0)
++    keep = [i for i, c in enumerate(old["cols"]) if c not in trip_signals.NAMES]
++    old |= {"cols": [old["cols"][i] for i in keep], "rows": [[r[i] for i in keep] for r in old["rows"]]}
++    d = trip_maker.digest(ROUTE, [old, new])
++    app = trip_maker.combine([d])
++    page = trip_maker.page(app["trips"][0], [trip_maker.rows_of([old, new])])
++    self.assertEqual((len(page["wheels"]), page["wheels"][0], page["wheels"][-1]), (120, None, 14.0))
++    self.assertNotIn("humid", page)  # not one value, so not sent
 +
 +
 +class TestReader(unittest.TestCase):
@@ -6350,10 +6420,10 @@ index 0000000..c097520
 +            self._behind_a_car > CAR_AHEAD_SHARE * self._crawled)
 diff --git a/openpilot/sunnypilot/selfdrive/ui/trip_maker.py b/openpilot/sunnypilot/selfdrive/ui/trip_maker.py
 new file mode 100644
-index 0000000..02440a0
+index 0000000..69a2eed
 --- /dev/null
 +++ b/openpilot/sunnypilot/selfdrive/ui/trip_maker.py
-@@ -0,0 +1,316 @@
+@@ -0,0 +1,354 @@
 +"""
 +Copyright (c) 2021-, sunnypilot, and a number of other contributors.
 +
@@ -6371,7 +6441,12 @@ index 0000000..02440a0
 +from datetime import UTC, datetime, tzinfo
 +from itertools import pairwise
 +
-+VERSION = 1                 # one higher when the pages change, so all of them are made again
++try:
++  from openpilot.sunnypilot.selfdrive.ui import trip_signals
++except ImportError:  # on a computer, next to this file
++  import trip_signals
++
++VERSION = 2                 # one higher when the pages change, so all of them are made again
 +MILE = 1609.344
 +NEW_TRIP = 6 * 3600         # a longer break than this starts a new trip
 +CHARGE_KW, CHARGE_S = -2.0, 60
@@ -6381,14 +6456,33 @@ index 0000000..02440a0
 +HOLD = ("soc", "soc_bms", "soc_fine", "bat_lo", "bat_hi", "coolant_1", "coolant_2", "out", "cabin", "odo", *TIRES,
 +        "gear", "steer", "full", "set", "limit", "volt")
 +PAGE = ("t", "v", "kw", "volt", "amp", "soc", "soc_bms", "bat_lo", "bat_hi", "out", "cabin", "lat", "lon", "alt", "steer", "full", "accel", "angle", "ahead",
-+        "set", "limit", "kw_max", "kw_min", *TIRES, "coolant_1", "coolant_2")
-+NOW = ("soc", "soc_bms", "volt", "bat_lo", "bat_hi", "out", "cabin", "odo", *TIRES, "gear")
++        "set", "limit", "kw_max", "kw_min", *TIRES, "coolant_1", "coolant_2", *trip_signals.NAMES)
++NOW = ("soc", "soc_bms", "volt", "bat_lo", "bat_hi", "out", "cabin", "odo", *TIRES, "gear", "range", "to_80", "v12", "cell_lo", "cell_hi")
 +RAW_STEP = 60               # seconds between the raw messages shown
 +REST_MOST = 150             # voltages kept for each percent of a drive
++WARMER = 8                  # degrees that the loop is warmer than the battery when it heats it
 +LIVE_STEP = 10              # seconds between the points of the drive you are on
 +
 +
-+def rows_of(minutes):
++def needs_raw(minutes):
++  """Made before the reader knew all of the signals."""
++  return any("wheels" not in m["cols"] for m in minutes)
++
++
++def fill_in(seconds, raw_minutes):
++  """The signals that older minutes do not have, out of the messages kept every ten seconds."""
++  for m in raw_minutes or ():
++    for t, messages in m["raw"].items():
++      r = seconds.get(int(t) - 1) or seconds.get(int(t) - 2)
++      if r is None or r.get("wheels") is not None:
++        continue
++      found = trip_signals.moment(messages)
++      other = found.pop("other", None)
++      found["wheels"] = round(r["kw"] - other, 2) if other is not None and r["kw"] is not None else None  # the other power changes little in a second
++      r.update({k: x for k, x in found.items() if r.get(k) is None})
++
++
++def rows_of(minutes, raw_minutes=None):
 +  """One dict per second, with the real time. A second cut in two by the end of a recording file is counted once."""
 +  clocks = [m["clock"] for m in minutes if m["clock"]]
 +  if not clocks:
@@ -6398,7 +6492,8 @@ index 0000000..02440a0
 +    for values in m["rows"]:
 +      r = dict(zip(m["cols"], values, strict=True))
 +      old = seconds.get(r["t"])
-+      seconds[r["t"]] = r if old is None else {k: old[k] if old.get(k) is not None else r[k] for k in r}
++      seconds[r["t"]] = r if old is None else r | {k: x for k, x in old.items() if x is not None}
++  fill_in(seconds, raw_minutes)
 +  rows, held = [], {}
 +  for t, r in sorted(seconds.items()):
 +    if r["out"] == -40:  # the first moments after a start have no real values yet
@@ -6449,19 +6544,22 @@ index 0000000..02440a0
 +  """What describe() needs of these rows. Two of these can be added up, with add()."""
 +  moving = [r for r in rows if (r["v"] or 0) > 0.5]
 +  out = [r["out"] for r in rows if r["out"] is not None]
++  other = [r["kw"] - r["wheels"] for r in rows if r.get("wheels") is not None and r["kw"] is not None]
++  heated = [r["loop"] - r["bat_hi"] >= WARMER for r in rows if r.get("loop") is not None and r["bat_hi"] is not None]
 +  return {"start": rows[0]["t"], "end": rows[-1]["t"], "meters": sum(r["v"] or 0 for r in rows), "moving": len(moving),
 +          "used": sum(max(r["kw"] or 0, 0) for r in rows) / 3600, "regen": -sum(min(r["kw"] or 0, 0) for r in rows) / 3600,
 +          "from": first(rows, "soc"), "to": first(rows, "soc", True), "steered": sum(r["steer"] or 0 for r in moving),
 +          "top": max((r["v"] or 0) for r in rows), "peak": max(r["kw_max"] or 0 for r in rows), "low": min(r["kw_min"] or 0 for r in rows),
-+          "out": [sum(out), len(out)], "alt": [first(rows, "alt"), first(rows, "alt", True)], "a": place(rows), "b": place(rows, True)}
++          "out": [sum(out), len(out)], "other": [sum(other), len(other)], "heated": [sum(heated), len(heated)], "seconds": len(rows),
++          "braked": sum(r["brake"] or 0 for r in moving), "alt": [first(rows, "alt"), first(rows, "alt", True)], "a": place(rows), "b": place(rows, True)}
 +
 +
 +def add(parts):
 +  one, end = dict(parts[0]), parts[-1]
 +  for p in parts[1:]:
-+    one |= {k: one[k] + p[k] for k in ("meters", "moving", "used", "regen", "steered")}
++    one |= {k: one[k] + p[k] for k in ("meters", "moving", "used", "regen", "steered", "seconds", "braked")}
 +    one |= {"top": max(one["top"], p["top"]), "peak": max(one["peak"], p["peak"]), "low": min(one["low"], p["low"])}
-+    one["out"] = [one["out"][0] + p["out"][0], one["out"][1] + p["out"][1]]
++    one |= {k: [one[k][0] + p[k][0], one[k][1] + p[k][1]] for k in ("out", "other", "heated")}
 +    one["alt"] = [one["alt"][0] if one["alt"][0] is not None else p["alt"][0], p["alt"][1] if p["alt"][1] is not None else one["alt"][1]]
 +    one |= {"from": one["from"] if one["from"] is not None else p["from"], "to": p["to"] if p["to"] is not None else one["to"],
 +            "a": one["a"] or p["a"], "b": p["b"] or one["b"]}
@@ -6470,11 +6568,13 @@ index 0000000..02440a0
 +
 +def describe(s):
 +  low, high = s["alt"]
++  part = {k: s[k][0] / s[k][1] if s[k][1] >= 6 else None for k in ("other", "heated")}  # older drives have a few seconds of each minute
 +  return {"start": s["start"], "end": s["end"], "miles": round(s["meters"] / MILE, 2), "moving": s["moving"], "used": round(s["used"] - s["regen"], 3),
 +          "regen": round(s["regen"], 2), "from": s["from"], "to": s["to"], "steered": round(s["steered"] / max(s["moving"], 1), 3),
 +          "top": round(s["top"] * 3600 / MILE), "peak": round(s["peak"]), "best_regen": round(-s["low"]),
 +          "out": round(s["out"][0] / s["out"][1], 1) if s["out"][1] else None, "climb": round(high - low) if low is not None else None,
-+          "a": s["a"], "b": s["b"]}
++          "braked": round(s["braked"] / max(s["moving"], 1), 3), "other": round(part["other"] * s["seconds"] / 3600, 2) if part["other"] is not None else None,
++          "heated": round(part["heated"] * s["seconds"]) if part["heated"] is not None else None, "a": s["a"], "b": s["b"]}
 +
 +
 +def line_fit(xs, ys):
@@ -6528,6 +6628,12 @@ index 0000000..02440a0
 +  return {k: v if len(v) <= REST_MOST else [v[i * len(v) // REST_MOST] for i in range(REST_MOST)] for k, v in rest.items()}
 +
 +
++def spread(rows):
++  """How far the lowest and highest cell are apart where little current flows, in millivolts. The car says it in steps of 20."""
++  apart = [r["cell_hi"] - r["cell_lo"] for r in rows if r.get("cell_lo") is not None and r["amp"] is not None and abs(r["amp"]) < 60]
++  return round(1000 * sum(apart) / len(apart)) if len(apart) >= 6 else None
++
++
 +def digest(route, minutes, rows=None):
 +  """Everything the index needs to know of one recording. None when it has no usable time."""
 +  rows = rows_of(minutes) if rows is None else rows
@@ -6545,7 +6651,7 @@ index 0000000..02440a0
 +      drives.append({"sums": sums(part), "cut": beginning and minutes[0]["n"] > 0, "amp": sum(r["amp"] or 0 for r in part) / 3600,
 +                     "idle": [sum(idle), len(idle)],
 +                     "temp": mean((r["bat_lo"] + r["bat_hi"]) / 2 for r in part if r["bat_lo"] is not None),
-+                     "ohms": resistance(part), "speed": steady(part), "rest": at_rest(part)})
++                     "ohms": resistance(part), "speed": steady(part), "rest": at_rest(part), "cells": spread(part)})
 +    beginning = False
 +  return {"version": VERSION, "route": route, "minutes": len(minutes), "start": rows[0]["t"], "end": rows[-1]["t"],
 +          "soc": [first(rows, "soc"), first(rows, "soc", True)],
@@ -6612,9 +6718,9 @@ index 0000000..02440a0
 +
 +  latest = digests[-1]
 +  now = dict(latest["last"])
-+  for keys in (TIRES, ("odo",)):  # not sent yet in a very short recording
++  for keys in (TIRES, *((k,) for k in ("odo", "range", "to_80", "v12", "cell_lo", "cell_hi"))):  # not sent yet in a very short recording
 +    if now[keys[0]] is None:
-+      older = next((d["last"] for d in reversed(digests) if d["last"][keys[0]] is not None), {})
++      older = next((d["last"] for d in reversed(digests) if d["last"].get(keys[0]) is not None), {})
 +      now |= {k: older.get(k) for k in keys}
 +  recent = [d for t in trips[-5:] for d in t["drives"]]
 +  now |= {"t": latest["end"], "at": next((d["at"] for d in reversed(digests) if d["at"]), None),
@@ -6623,7 +6729,8 @@ index 0000000..02440a0
 +  patterns = {"speed": [[mph, n, round(miles, 2), round(energy, 3)] for mph, (n, miles, energy) in sorted(speed.items()) if n >= 5],
 +              "parked_kw": round(idle / idle_seconds, 2) if idle_seconds else None, "parked_minutes": round(idle_seconds / 60)}
 +  return {"birthday": birthday, "built": round(datetime.now().timestamp()), "now": now, "trips": trips[::-1], "charges": charges, "patterns": patterns,
-+          "battery": {"measured": measured, "ah": round(amp_hours, 1), "full": round(stored(100), 1), "ohms": ohms, "rest": curve}}
++          "battery": {"measured": measured, "cells": [[d["end"], d["cells"]] for d in drives if d["cells"] is not None],
++                      "ah": round(amp_hours, 1), "full": round(stored(100), 1), "ohms": ohms, "rest": curve}}
 +
 +
 +def routes_of(trip, digests):
@@ -6638,7 +6745,8 @@ index 0000000..02440a0
 +    for r in (r for part in recordings for r in part if d["start"] <= r["t"] <= d["end"]):
 +      rows.append(r)
 +      drive_of.append(i)
-+  return {k: [r.get(k) for r in rows] for k in PAGE} | {"drive": drive_of}
++  columns = {k: [r.get(k) for r in rows] for k in PAGE}
++  return {k: v for k, v in columns.items() if k not in trip_signals.NAMES or any(x is not None for x in v)} | {"drive": drive_of}
 +
 +
 +def raw_page(trip, raw_minutes):
@@ -6663,7 +6771,7 @@ index 0000000..02440a0
 +  now = {k: first(rows, k, True) for k in NOW}
 +  for k in NOW:
 +    if now[k] is None:
-+      now[k] = next((d["last"][k] for d in sorted(digests, key=lambda d: d["end"], reverse=True) if d["last"][k] is not None), None)
++      now[k] = next((d["last"][k] for d in sorted(digests, key=lambda d: d["end"], reverse=True) if d["last"].get(k) is not None), None)
 +  points, last = [], None
 +  for r in drive:
 +    if r["lat"] is not None and (last is None or r["t"] - last >= LIVE_STEP):
@@ -6672,10 +6780,10 @@ index 0000000..02440a0
 +  return {"now": now | {"t": rows[-1]["t"], "at": place(rows, True)}, "drive": describe(sums(drive)), "line": points}
 diff --git a/openpilot/sunnypilot/selfdrive/ui/trip_reader.py b/openpilot/sunnypilot/selfdrive/ui/trip_reader.py
 new file mode 100644
-index 0000000..5f296e6
+index 0000000..0f194e8
 --- /dev/null
 +++ b/openpilot/sunnypilot/selfdrive/ui/trip_reader.py
-@@ -0,0 +1,101 @@
+@@ -0,0 +1,109 @@
 +"""
 +Copyright (c) 2021-, sunnypilot, and a number of other contributors.
 +
@@ -6688,13 +6796,14 @@ index 0000000..5f296e6
 +import zstandard
 +
 +from openpilot.cereal import log
++from openpilot.sunnypilot.selfdrive.ui import trip_signals
 +
 +RAW_EVERY, RAW_WINDOW = 10, 2.2  # seconds. The slowest messages come every 2 seconds
 +
 +AVERAGED = ("v", "kw", "volt", "amp", "accel", "angle", "ahead")
 +LATEST = ("soc", "soc_bms", "soc_fine", "bat_lo", "bat_hi", "coolant_1", "coolant_2", "out", "cabin", "odo", "tp1", "tp2", "tp3", "tp4", "lat", "lon", "alt",
 +          "gear", "steer", "full", "gas", "brake", "blink", "set", "limit", "alert")
-+COLS = ("t", *AVERAGED, "kw_max", "kw_min", *LATEST)
++COLS = ("t", *AVERAGED, "kw_max", "kw_min", *LATEST, *trip_signals.NAMES)
 +
 +
 +def s16(b, i): return int.from_bytes(b[i:i + 2], "little", signed=True)
@@ -6707,7 +6816,7 @@ index 0000000..5f296e6
 +  rows, raw, volts, clock = {}, {}, None, None
 +
 +  def row(t):
-+    return rows.setdefault(int(t), {k: [] for k in AVERAGED})
++    return rows.setdefault(int(t), {k: [] for k in (*AVERAGED, *trip_signals.MEANS)})
 +
 +  for m in log.Event.read_multiple_bytes(data):
 +    w = m.which()
@@ -6721,6 +6830,13 @@ index 0000000..5f296e6
 +        a = c.address
 +        if keep is not None:
 +          keep[a] = bytes(c.dat)
++        if a in trip_signals.MORE:
++          r = row(t)
++          for k, x in trip_signals.decode(a, bytes(c.dat)).items():
++            if k in trip_signals.MEANS:
++              r[k].append(trip_signals.unwrapped(x, r["kw"][-1]) if k == "wheels" and r["kw"] else x)
++            else:
++              r[k] = x
 +        if a == 0x2FA:
 +          b, r = c.dat, row(t)
 +          r["amp"].append(s16(b, 8) / 10)
@@ -6773,10 +6889,89 @@ index 0000000..5f296e6
 +  out = []
 +  for t, r in sorted(rows.items()):
 +    kw = r["kw"]
-+    r = r | {k: round(sum(r[k]) / len(r[k]), 2) if r[k] else None for k in AVERAGED}
++    r = r | {k: round(sum(r[k]) / len(r[k]), 2) if r[k] else None for k in (*AVERAGED, *trip_signals.MEANS)}
 +    r |= {"t": t, "kw_max": round(max(kw), 1) if kw else None, "kw_min": round(min(kw), 1) if kw else None}
 +    out.append([r.get(k) for k in COLS])
 +  return clock, out, {t: {f"{a:x}": b.hex() for a, b in sorted(x.items())} for t, x in raw.items() if len(x) > 50}
+diff --git a/openpilot/sunnypilot/selfdrive/ui/trip_signals.py b/openpilot/sunnypilot/selfdrive/ui/trip_signals.py
+new file mode 100644
+index 0000000..2f0a31d
+--- /dev/null
++++ b/openpilot/sunnypilot/selfdrive/ui/trip_signals.py
+@@ -0,0 +1,73 @@
++"""
++Copyright (c) 2021-, sunnypilot, and a number of other contributors.
++
++This file is part of sunnypilot and is licensed under the MIT License.
++See the LICENSE.md file in the root directory for more details.
++
++What else a Hyundai Ioniq 5 says on its bus: found by comparing its messages with drives, not in any manual. Needs nothing but
++Python itself. trip_reader.py uses it for every message, and trip_maker.py for older recordings, which have the messages of
++every tenth second only.
++
++Unproven, though each fits what the car did: left, to_80, to_full, humid, loop, ac, map_limit, and which part each heat_ belongs to.
++"""
++
++
++def s16(b, i): return int.from_bytes(b[i:i + 2], "little", signed=True)
++def u16(b, i): return int.from_bytes(b[i:i + 2], "little")
++
++
++def _cells(b):  # volts of the lowest and highest cell, and of the 12 volt system
++  return {"cell_lo": b[6] / 50, "cell_hi": b[7] / 50, "v12": b[14] / 10} if b[6] > 100 and b[14] > 80 else {}
++
++
++def _drive(b):  # kW to the wheels, below zero when they give it back. All zeros while the car starts
++  return {"wheels": s16(b, 20) / 256, "heat_1": b[19] - 40, "heat_2": b[23] - 40} if b[19] else {}
++
++
++def _motor(b):
++  return {"rpm": s16(b, 3), "heat_3": b[13] - 40, "heat_4": b[12] - 40} if b[13] else {}
++
++
++MORE = {
++  0x2FA: _cells,
++  0x250: _drive,
++  0x10A: _motor,
++  0x255: lambda b: {"heat_dc": b[12] - 100} if b[10] else {},
++  0x25A: lambda b: {"left": round(u16(b, 12) * 0.00212, 2), "spent": u16(b, 30) / 10},  # kWh: left in the battery, and used since the start
++  0x315: lambda b: {"range": u16(b, 3) >> 4},  # miles, as on the dash
++  0x330: lambda b: {"to_full": u16(b, 8) // 60, "to_80": u16(b, 10) // 60},  # minutes at a fast charger
++  0x360: lambda b: {"loop": b[28], "ac": b[14]},  # degrees of what warms the battery, and how hard the compressor works
++  0x31A: lambda b: {"humid": b[14] / 2},
++  0x035: lambda b: {"pedal": round(b[5] / 2.55)},
++  0x060: lambda b: {"press": u16(b, 16) & 0x3FF},
++  0x1FA: lambda b: {"sign": b[14] if b[14] < 250 else 0},  # mph, by the car's own camera
++  0x4A3: lambda b: {"map_limit": b[1] if b[1] < 250 else 0},
++}
++MEANS = ("wheels", "pedal")  # change too fast for the last one of a second
++NAMES = ("wheels", "pedal", "cell_lo", "cell_hi", "v12", "rpm", "heat_1", "heat_2", "heat_3", "heat_4", "heat_dc", "left", "spent", "range",
++         "to_full", "to_80", "loop", "ac", "humid", "press", "sign", "map_limit")
++
++
++def decode(address, data):
++  """{name: value} of one message. Nothing for messages it does not know, or that are too short."""
++  try:
++    return MORE[address](data) if address in MORE else {}
++  except IndexError:
++    return {}
++
++
++def unwrapped(wheels, power):
++  """The message only goes to 128 kW and then starts again at the other end. The power of the battery, in kW, tells which it is."""
++  return wheels + 256 * round((power - wheels) / 256)
++
++
++def moment(messages):
++  """All of it out of one set of messages, {"2fa": "00ff..."}, with what is left of the power for everything but driving."""
++  found, payload = {}, {int(a, 16): bytes.fromhex(x) for a, x in messages.items()}
++  for address, data in payload.items():
++    found |= decode(address, data)
++  battery, volts = payload.get(0x2FA, b""), payload.get(0x3B5, b"")
++  if "wheels" in found and len(battery) > 9 and len(volts) > 17 and u16(volts, 16) > 550:
++    power = u16(volts, 16) * s16(battery, 8) / 10000
++    found["other"] = power - unwrapped(found["wheels"], power)
++  return found
 diff --git a/openpilot/sunnypilot/selfdrive/ui/trip_starter.py b/openpilot/sunnypilot/selfdrive/ui/trip_starter.py
 new file mode 100644
 index 0000000..02bcbee
@@ -6832,10 +7027,10 @@ index 0000000..02bcbee
 +      self._enabled = False
 diff --git a/openpilot/sunnypilot/selfdrive/ui/trip_upload.py b/openpilot/sunnypilot/selfdrive/ui/trip_upload.py
 new file mode 100644
-index 0000000..82a396f
+index 0000000..f1a3978
 --- /dev/null
 +++ b/openpilot/sunnypilot/selfdrive/ui/trip_upload.py
-@@ -0,0 +1,372 @@
+@@ -0,0 +1,376 @@
 +"""
 +Copyright (c) 2021-, sunnypilot, and a number of other contributors.
 +
@@ -6944,6 +7139,10 @@ index 0000000..82a396f
 +      self._mend(route, kind, found)
 +    return [found[n] for n in sorted(found)]
 +
++  def rows(self, route):
++    minutes = self.minutes(route)
++    return minutes, trip_maker.rows_of(minutes, self.minutes(route, "raw") if trip_maker.needs_raw(minutes) else None)
++
 +  def _write(self, path, minutes, mode):
 +    with open(path, mode) as f:
 +      f.write(b"".join(gzip.compress(json.dumps(m, separators=(",", ":")).encode() + b"\n", 9) for m in minutes))
@@ -6965,7 +7164,7 @@ index 0000000..82a396f
 +    for route, have in self.have.items():
 +      d = self.digests.get(route)
 +      if d is None or d["minutes"] != len(have) or d["version"] != trip_maker.VERSION:
-+        d = trip_maker.digest(route, self.minutes(route)) or {"version": trip_maker.VERSION, "route": route, "minutes": len(have), "empty": True}
++        d = trip_maker.digest(route, *self.rows(route)) or {"version": trip_maker.VERSION, "route": route, "minutes": len(have), "empty": True}
 +        d |= {"have": sorted(have), "size": os.path.getsize(self.path(route, "signals"))}
 +        save(os.path.join(self.folder, f"{route}.digest.json"), d)
 +        self.digests[route] = d
@@ -7042,7 +7241,7 @@ index 0000000..82a396f
 +        continue
 +      if not keep_going():
 +        return False
-+      self.file(f"trip-{trip['id']}", trip_maker.page(trip, [trip_maker.rows_of(self.store.minutes(r)) for r in routes]))
++      self.file(f"trip-{trip['id']}", trip_maker.page(trip, [self.store.rows(r)[1] for r in routes]))
 +      self.file(f"raw-{trip['id']}", trip_maker.raw_page(trip, [m for r in routes for m in self.store.minutes(r, "raw")]))
 +      self.sent["trips"][trip["id"]] = mark
 +      save(self.path, self.sent)
@@ -7210,10 +7409,10 @@ index 0000000..82a396f
 +  main()
 diff --git a/openpilot/sunnypilot/selfdrive/ui/update_notes.py b/openpilot/sunnypilot/selfdrive/ui/update_notes.py
 new file mode 100644
-index 0000000..120c98d
+index 0000000..46c667b
 --- /dev/null
 +++ b/openpilot/sunnypilot/selfdrive/ui/update_notes.py
-@@ -0,0 +1,96 @@
+@@ -0,0 +1,97 @@
 +"""
 +Copyright (c) 2021-, sunnypilot, and a number of other contributors.
 +
@@ -7235,6 +7434,7 @@ index 0000000..120c98d
 +from openpilot.common.swaglog import cloudlog
 +
 +NOTES = (
++  (6, ("More from the car for your own site, if you set one up", "Where the energy went, cell voltages, battery heating")),
 +  (5, ("Your trips on a site of your own, if you set one up", "Without one, nothing is uploaded")),
 +  (4, ("Your trips: on a day with several stops, all your drives together", "In the recap, and on the home screen until the next day")),
 +  (3, ("A recap after 30 seconds in park with the car on", "The last page of the recap closes by itself",
