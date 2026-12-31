@@ -4374,10 +4374,10 @@ index 0000000..58cb662
 +  unittest.main()
 diff --git a/openpilot/selfdrive/ui/sunnypilot/tests/test_trip_settings.py b/openpilot/selfdrive/ui/sunnypilot/tests/test_trip_settings.py
 new file mode 100644
-index 0000000..80c6569
+index 0000000..51b9dde
 --- /dev/null
 +++ b/openpilot/selfdrive/ui/sunnypilot/tests/test_trip_settings.py
-@@ -0,0 +1,249 @@
+@@ -0,0 +1,362 @@
 +"""
 +Copyright (c) 2021-, sunnypilot, and a number of other contributors.
 +
@@ -4393,7 +4393,7 @@ index 0000000..80c6569
 +from openpilot.common.params import Params, ParamKeyType
 +from openpilot.selfdrive.ui.sunnypilot.tests.test_trip_upload import ROUTE, WithSite
 +from openpilot.sunnypilot.selfdrive.ui import trip_settings
-+from openpilot.sunnypilot.selfdrive.ui.trip_settings import DRIVING, LOOKS, Settings, allows, items_of, schema
++from openpilot.sunnypilot.selfdrive.ui.trip_settings import DEFAULT, DRIVING, LOOKS, MODEL, Models, Settings, allows, items_of, schema
 +from openpilot.sunnypilot.selfdrive.ui.trip_upload import Remote
 +from openpilot.sunnypilot.sunnylink.athena.params_guard import BLOCKED_PARAMS
 +
@@ -4545,6 +4545,109 @@ index 0000000..80c6569
 +    self.assertEqual(report["log"], [{"at": NOW, "key": "RainbowMode", "from": False, "to": True}])
 +
 +
++class TestModels(WithParams):
++  A, B = "a" * 40, "b" * 40
++
++  def setUp(self):
++    super().setUp()
++    self.wifi, self.state, self.now, self.ids = True, {}, NOW, 0
++    self.raw = {ref: {"short_name": name, "display_name": f"{name} Model (May 01, 2026)", "is_20hz": True, "ref": ref, "environment": "x", "runner": "tinygrad",
++                      "index": i, "minimum_selector_version": "21", "generation": "12", "overrides": {"folder": "New"},
++                      "models": [{"type": "chunked", "artifact": {"file_name": f"{name}.pkl", "download_uri": {"url": "https://x/y", "sha256": "0" * 64}}}]}
++                for i, (ref, name) in enumerate(((self.A, "Ant"), (self.B, "Bee")))}
++    self.params.put("ModelManager_ModelsCache", {"bundles": list(self.raw.values())}, block=True)
++
++  def models(self):
++    folder = self.params.get_param_path()
++    return Models(self.params, lambda: self.wifi, folder)
++
++  def pick(self, to, was=DEFAULT, level="driving", age=5):
++    self.ids += 1
++    s = Settings(level, self.params, lambda: self.caps, models=self.models())
++    ask = {"id": str(self.ids), "at": self.ids, "age": age, "changes": [{"key": MODEL, "to": to, "was": was}]}
++    done = s.change(ask, self.state, lambda: self.parked, self.now)
++    return self.state["done"]["results"][0]["why"] if done else "not yet"
++
++  def step(self, allowed=True):
++    self.models().go_on(self.state, allowed, lambda: self.parked, self.now)
++    return (self.state.get("model") or {}).get("state")
++
++  def ref(self):
++    return self.params.get("ModelManager_DownloadRef")
++
++  def manager(self, ref):
++    """What sunnypilot's manager does when it has it all."""
++    self.params.put("ModelManager_ActiveBundle", self.models().bundles[ref].to_dict(), block=True)
++    self.params.remove("ModelManager_DownloadRef")
++
++  def test_from_picking_to_driving_with_it(self):
++    self.assertIsNone(self.pick(self.A))
++    self.assertIsNone(self.ref())
++    self.assertEqual((self.step(), self.ref()), ("downloading", self.A))
++    with open(self.params.get_param_path() + "/Ant.pkl.download", "w") as f:
++      json.dump({"total": 100, "piece_size": 10, "done": [0, 1, 4]}, f)
++    self.assertEqual((self.step(), self.state["model"]["part"]), ("downloading", 30))
++    self.manager(self.A)
++    self.assertIsNone(self.step())
++    self.assertEqual((self.models().now(), self.state["log"][-1]["to"]), (self.A, "Ant Model (May 01, 2026)"))
++    self.assertIsNone(self.pick(DEFAULT, self.A))
++    self.assertEqual((self.models().now(), len(self.state["log"])), (DEFAULT, 2))
++
++  def test_only_from_the_list(self):
++    for x in ("c" * 40, "https://evil.example/x", "", None, 1, True, ["x"], "Ant"):
++      self.assertEqual(self.pick(x), "value", x)
++    self.assertEqual([self.pick(self.A, level=level) for level in ("view", "looks")], ["locked", "locked"])
++    self.assertEqual((self.pick(self.A, age=trip_settings.TOO_OLD + 1), self.pick(self.A, self.B)), ("old", "changed"))
++    self.assertEqual((self.step(), self.ref()), (None, None))
++
++  def test_only_on_wifi_and_parked(self):
++    self.wifi = False
++    self.pick(self.A)
++    self.assertEqual((self.step(), self.ref()), ("waiting", None))
++    self.wifi, self.parked = True, False
++    self.assertEqual((self.step(), self.ref(), self.pick(self.B)), ("waiting", None, "not yet"))
++    self.parked = True
++    self.assertEqual((self.step(), self.ref()), ("downloading", self.A))
++
++  def test_waiting_ends(self):
++    self.wifi = False
++    for change, why in ((lambda: self.manager(self.B), "changed"), (lambda: setattr(self, "now", self.now + trip_settings.TOO_OLD + 1), "old")):
++      self.pick(self.A, self.models().now())
++      change()
++      self.assertEqual(self.step(), why)
++      self.wifi = True
++      self.assertEqual((self.step(), self.ref()), (why, None))  # and stays so
++      self.wifi = False
++    self.pick(self.A, self.B)
++    self.assertEqual(self.step(allowed=False), "locked")
++
++  def test_the_car_was_started_or_it_failed(self):
++    self.pick(self.A)
++    self.step()
++    self.params.remove("ModelManager_DownloadRef")
++    self.assertEqual((self.step(), self.models().now()), ("failed", DEFAULT))
++    self.assertIsNone(self.pick(self.A))  # and again
++    self.assertEqual(self.step(), "downloading")
++
++  def test_another_one_while_it_downloads(self):
++    self.pick(self.A)
++    self.step()
++    self.assertEqual((self.pick(self.B), self.ref()), ("busy", self.A))
++    self.assertIsNone(self.pick(DEFAULT))  # what it has: takes it back
++    self.assertEqual((self.step(), self.ref()), (None, None))
++    self.params.put("ModelManager_DownloadRef", self.B, block=True)  # picked on the 3X
++    self.assertEqual((self.pick(self.A), self.pick(DEFAULT), self.ref()), ("busy", None, self.B))
++
++  def test_the_report(self):
++    for level, can in (("view", None), ("looks", None), ("driving", "driving")):
++      item = next(i for i in Settings(level, self.params, lambda: self.caps, models=self.models()).report({})["items"] if i["key"] == MODEL)
++      self.assertEqual((item["can"], item["value"], [o["value"] for o in item["options"]]), (can, DEFAULT, [DEFAULT, self.B, self.A]))
++
++  def test_no_list_yet(self):
++    self.params.remove("ModelManager_ModelsCache")
++    self.assertEqual((self.pick(self.A), list(self.models().names)), ("value", [DEFAULT]))
++
++
 +class TestRemote(WithSite):
 +  def setUp(self):
 +    super().setUp()
@@ -4575,6 +4678,16 @@ index 0000000..80c6569
 +    self.later(worker)
 +    self.later(worker)
 +    self.assertEqual([t["ask"] and t["ask"]["id"] for t in self.tasks], [None, None, "a"])
++
++  def test_a_model_under_way_is_looked_at_again(self):
++    states = iter(("waiting", "waiting", "downloading", "downloading", None, None))
++    def answer(task):
++      self.tasks.append(self.now)
++      return {"level": "driving", "model": {"state": next(states)}}
++    worker = self.remote("driving", answer)
++    for _ in range(20):
++      self.later(worker)
++    self.assertEqual([round(b - a) for a, b in zip(self.tasks, self.tasks[1:], strict=False)], [63, 63, 21, 21])
 +
 +  def test_never_while_driving(self):
 +    self.record(ROUTE, 0)
@@ -7917,10 +8030,10 @@ index 0000000..0f194e8
 +  return clock, out, {t: {f"{a:x}": b.hex() for a, b in sorted(x.items())} for t, x in raw.items() if len(x) > 50}
 diff --git a/openpilot/sunnypilot/selfdrive/ui/trip_settings.py b/openpilot/sunnypilot/selfdrive/ui/trip_settings.py
 new file mode 100644
-index 0000000..ba450cc
+index 0000000..7da5a31
 --- /dev/null
 +++ b/openpilot/sunnypilot/selfdrive/ui/trip_settings.py
-@@ -0,0 +1,235 @@
+@@ -0,0 +1,373 @@
 +"""
 +Copyright (c) 2021-, sunnypilot, and a number of other contributors.
 +
@@ -7935,6 +8048,10 @@ index 0000000..ba450cc
 +that matters is checked here, not on the site: a setting has to be on one of the two lists below, the value has to be one that
 +sunnypilot offers, sunnypilot's own rules for it have to hold, and the car has to be off. What the settings are called, and
 +their rules, come from the page that sunnypilot keeps for sunnylink, so new ones show up by themselves, but only to look at.
++
++The driving model is one more setting here, at the level "driving". It has to be on the list that sunnypilot's own model manager
++keeps, and this only tells the manager which one, the way the screen of the 3X does. The manager downloads it, checks it, and
++switches when it is complete. A download waits for Wi-Fi.
 +"""
 +import functools
 +import json
@@ -7947,7 +8064,9 @@ index 0000000..ba450cc
 +LEVELS = ("view", "looks", "driving")
 +TOO_OLD = 48 * 3600         # seconds. You may have forgotten about it
 +MOST, LOG = 40, 50          # changes in a request, and changes remembered
-+CAR = ("CarParamsPersistent", "CarParamsSPPersistent", "CarPlatformBundle", "ModelRunnerTypeCache")  # what the rules look at
++MODEL, DEFAULT = "DrivingModel", "default"  # not a setting of sunnypilot's own: Models takes care of it
++CAR = ("CarParamsPersistent", "CarParamsSPPersistent", "CarPlatformBundle", "ModelRunnerTypeCache",
++       "ModelManager_ActiveBundle", "ModelManager_DownloadRef", "ModelManager_ModelsCache")  # what the rules look at
 +
 +LOOKS = frozenset((
 +  "OnroadScreenOffBrightness", "OnroadScreenOffTimer", "InteractivityTimeout", "ScreenSaverEnabled", "ScreenSaverTimeout",
@@ -8041,8 +8160,113 @@ index 0000000..ba450cc
 +    return False
 +
 +
++def on_wifi():
++  from openpilot.common.hardware import HARDWARE
++  from openpilot.cereal import log
++  kind = HARDWARE.get_network_type()
++  return kind == log.DeviceState.NetworkType.wifi and not HARDWARE.get_network_metered(kind)
++
++
++class Models:
++  """The driving model for the 3X's own chip. What is under way is kept in state["model"], also over a restart:
++  "waiting" for Wi-Fi, "downloading", or why it did not work out."""
++  ACTIVE, REF = "ModelManager_ActiveBundle", "ModelManager_DownloadRef"
++
++  def __init__(self, params, wifi=on_wifi, folder=None):
++    from openpilot.sunnypilot.models.fetcher import get_cached_bundles
++    from openpilot.sunnypilot.models.model_name import DEFAULT_MODEL
++    self.params, self.wifi, self.folder = params, wifi, folder
++    bundles = sorted(get_cached_bundles(params, "qcom"), key=lambda b: b.index, reverse=True)
++    self.bundles = {b.ref: b for b in bundles if b.ref}
++    self.names = {DEFAULT: f"{DEFAULT_MODEL} (Default)"} | {ref: b.displayName for ref, b in self.bundles.items()}
++
++  def now(self):
++    from openpilot.sunnypilot.models.helpers import get_selected_bundle
++    bundle = get_selected_bundle(self.params)
++    if bundle is None:
++      return DEFAULT
++    self.names.setdefault(bundle.ref, bundle.displayName)
++    return bundle.ref
++
++  def item(self, can):
++    now = self.now()
++    group = lambda ref: next((o.value for o in self.bundles[ref].overrides if o.key == "folder"), "") if ref in self.bundles else ""  # noqa: E731
++    return {"key": MODEL, "title": "Driving Model", "panel": "Models", "section": "", "widget": "option", "value": now, "can": can,
++            "options": [{"value": ref, "label": name, "group": group(ref)} for ref, name in self.names.items()]}
++
++  def refusal(self, new, was, state):
++    now, under_way = self.now(), state.get("model") or {}
++    if not isinstance(new, str) or new not in self.names:
++      return "value"
++    if new == now:
++      return None
++    if now != was:
++      return "changed"
++    return "busy" if under_way.get("state") == "downloading" or self.params.get(self.REF) is not None else None
++
++  def pick(self, new, state, now):
++    """The model that is already there takes back what is under way."""
++    before, under_way = self.now(), state.pop("model", None)
++    if new == before:
++      if under_way and self.params.get(self.REF) == under_way["ref"]:
++        self.params.remove(self.REF)
++    elif new == DEFAULT:
++      self.params.remove(self.ACTIVE)
++      self.log(state, now, before, new)
++    else:
++      state["model"] = {"ref": new, "from": before, "at": now, "state": "waiting"}
++
++  def log(self, state, now, before, new):
++    state["log"] = [*state.get("log", []), {"at": now, "key": MODEL, "from": self.names.get(before, before), "to": self.names.get(new, new)}][-LOG:]
++
++  def go_on(self, state, allowed, is_parked, now):
++    """One step further with what is under way."""
++    m = state.get("model")
++    if not m or m["state"] not in ("waiting", "downloading"):
++      return
++    asked = self.params.get(self.REF)  # before the active one: the manager sets that first, and then takes this away
++    current = self.now()
++    if current == m["ref"]:
++      self.log(state, now, m["from"], m["ref"])
++      del state["model"]
++    elif m["state"] == "downloading":
++      if asked is None:
++        m["state"] = "failed"  # or the car was started, or it was cancelled on the 3X
++      elif asked != m["ref"]:
++        m["state"] = "changed"
++      else:
++        m["part"] = self.part(m["ref"])
++    elif current != m["from"] or asked is not None:
++      m["state"] = "changed"
++    elif not allowed:
++      m["state"] = "locked"
++    elif now - m["at"] > TOO_OLD:
++      m["state"] = "old"
++    elif m["ref"] not in self.bundles:
++      m["state"] = "value"
++    elif self.wifi() and is_parked():
++      self.params.put(self.REF, m["ref"], block=True)
++      m["state"], m["part"] = "downloading", 0
++
++  def part(self, ref):
++    """How much of it is there, in percent, from what the manager keeps next to the file."""
++    if self.folder is None:
++      from openpilot.common.hardware.hw import Paths
++      self.folder = Paths.model_root()
++    have = total = 0
++    for name in {m.artifact.fileName for m in self.bundles[ref].models if m.artifact.fileName} if ref in self.bundles else ():
++      try:
++        with open(os.path.join(self.folder, name + ".download")) as f:
++          d = json.load(f)
++        have, total = have + len(d["done"]) * d["piece_size"], total + d["total"]
++      except (OSError, ValueError, KeyError, TypeError):
++        pass
++    return min(99, round(100 * have / total)) if total else 0
++
++
 +class Settings:
-+  def __init__(self, level, params, capabilities, data=None):
++  def __init__(self, level, params, capabilities, data=None, models=None):
++    self.models = models
 +    self.level, self.params, self.capabilities = level, params, capabilities
 +    self.items = {}
 +    for panel, section, item in items_of(data or schema()):
@@ -8106,6 +8330,7 @@ index 0000000..ba450cc
 +
 +  def change(self, ask, state, is_parked, now):
 +    """Makes the changes of a request, once. False when the car was started meanwhile: the rest waits until it is parked again."""
++    from openpilot.common.swaglog import cloudlog
 +    results = []
 +    old = not isinstance(ask.get("age"), int | float) or not 0 <= ask["age"] <= TOO_OLD
 +    for c in ask["changes"][:MOST]:
@@ -8114,6 +8339,17 @@ index 0000000..ba450cc
 +        continue
 +      if not is_parked():
 +        return False
++      if key == MODEL:
++        try:
++          locked = self.level != "driving" or self.models is None
++          reason = "old" if old else "locked" if locked else self.models.refusal(new, was, state)
++          if reason is None:
++            self.models.pick(new, state, now)
++        except Exception:  # its list comes from elsewhere
++          cloudlog.exception("trip_settings: model")
++          reason = "failed"
++        results.append({"key": key, "to": new, "why": reason})
++        continue
 +      before = self.value(key) if key in self.items else None
 +      reason = "old" if old else self.refusal(key, new, was)
 +      if reason is None and before != new:
@@ -8135,22 +8371,37 @@ index 0000000..ba450cc
 +      need = self.may(key)
 +      can = need if need and LEVELS.index(self.level) >= LEVELS.index(need) else None
 +      found.append({"panel": panel, "section": section, "value": value, "can": can, **{k: item[k] for k in keep if item.get(k) not in (None, [])}})
-+    return {"level": self.level, "caps": self.capabilities(), "items": found, "done": state.get("done"), "log": state.get("log", [])[::-1]}
++    if self.models is not None:
++      at = next((i for i, item in enumerate(found) if item["panel"] == "Models"), len(found))
++      found.insert(at, self.models.item("driving" if self.level == "driving" else None))
++    return {"level": self.level, "model": state.get("model"), "caps": self.capabilities(), "items": found,
++            "done": state.get("done"), "log": state.get("log", [])[::-1]}
 +
 +
 +def main():
 +  from openpilot.common.params import Params
++  from openpilot.common.swaglog import cloudlog
 +  from openpilot.sunnypilot.selfdrive.ui.trip_upload import load, parked, save, wall_time
 +  from openpilot.sunnypilot.sunnylink.capabilities import generate_capabilities
 +  task = json.load(sys.stdin)
 +  if task["level"] not in LEVELS:
 +    return
 +  params, state = Params(), load(STATE, {}) or {}
-+  s = Settings(task["level"], params, lambda: generate_capabilities(params))
++  try:
++    models = Models(params)
++  except Exception:  # sunnypilot may change how it keeps them
++    cloudlog.exception("trip_settings: models")
++    models = None
++  s = Settings(task["level"], params, lambda: generate_capabilities(params), models=models)
 +  ask = task.get("ask")
 +  if ask and ask["at"] > state.get("asked", 0):  # each once, and never an older one again: the site can give an outdated copy for a minute
 +    s.change(ask, state, parked, round(wall_time()))
 +    save(STATE, state)
++  if models is not None and state.get("model"):
++    before = json.dumps(state)
++    models.go_on(state, task["level"] == "driving", parked, round(wall_time()))
++    if json.dumps(state) != before:
++      save(STATE, state)
 +  json.dump(s.report(state), sys.stdout, separators=(",", ":"))
 +
 +
@@ -8298,10 +8549,10 @@ index 0000000..f6bf304
 +      self._enabled = False
 diff --git a/openpilot/sunnypilot/selfdrive/ui/trip_upload.py b/openpilot/sunnypilot/selfdrive/ui/trip_upload.py
 new file mode 100644
-index 0000000..62311b6
+index 0000000..7bb8d13
 --- /dev/null
 +++ b/openpilot/sunnypilot/selfdrive/ui/trip_upload.py
-@@ -0,0 +1,483 @@
+@@ -0,0 +1,487 @@
 +"""
 +Copyright (c) 2021-, sunnypilot, and a number of other contributors.
 +
@@ -8347,6 +8598,7 @@ index 0000000..62311b6
 +LIVE_EVERY = 55.0            # seconds
 +TELL_EVERY, TELL_PARKED = 55.0, 600.0  # seconds between two reports of how far it is: while there is work, and without
 +ASK_EVERY = 20.0             # seconds between two looks for settings to change, only when parked
++MODEL_EVERY = 60.0           # seconds, for a driving model that waits for Wi-Fi
 +GONE = 120.0                 # seconds. A recording that is still locked after this was cut off by the power
 +LIVE_MOST, MOST = 800, 950   # uploads in a day. The free plan of the site allows 1000
 +HOT_PARKED, HOT_DRIVING = 65, 85  # degrees. Above 75 a parked 3X will not start a drive
@@ -8642,6 +8894,7 @@ index 0000000..62311b6
 +  def __init__(self, uploader, clock, run=run_settings, signature=trip_settings.signature):
 +    self.uploader, self.clock, self.run, self.signature = uploader, clock, run, signature
 +    self.level, self.next, self.seen, self.done = trip_settings.level_of(uploader.s), float("-inf"), None, None
++    self.again = float("-inf")  # when to look at a driving model that is under way
 +
 +  def step(self):
 +    if self.clock() < self.next:
@@ -8652,12 +8905,14 @@ index 0000000..62311b6
 +        self.uploader.file("settings", {"level": None})
 +      return True
 +    ask, now = self.uploader.ask(), self.signature()
-+    if now != self.seen or (ask is not None and ask["id"] != self.done):
++    if now != self.seen or self.clock() >= self.again or (ask is not None and ask["id"] != self.done):
 +      try:
 +        report = self.run({"level": self.level, "ask": ask})
 +      except (subprocess.SubprocessError, ValueError) as e:
 +        self.next = self.clock() + WAIT_LONGEST
 +        raise OSError("settings") from e
++      model = (report.get("model") or {}).get("state")
++      self.again = self.clock() + {"downloading": 0, "waiting": MODEL_EVERY}.get(model, float("inf"))
 +      self.uploader.file("settings", report)
 +      self.seen, self.done = now, ask and ask["id"]
 +    return True
@@ -8787,10 +9042,10 @@ index 0000000..62311b6
 +  main()
 diff --git a/openpilot/sunnypilot/selfdrive/ui/update_notes.py b/openpilot/sunnypilot/selfdrive/ui/update_notes.py
 new file mode 100644
-index 0000000..b19854d
+index 0000000..833589d
 --- /dev/null
 +++ b/openpilot/sunnypilot/selfdrive/ui/update_notes.py
-@@ -0,0 +1,102 @@
+@@ -0,0 +1,103 @@
 +"""
 +Copyright (c) 2021-, sunnypilot, and a number of other contributors.
 +
@@ -8812,6 +9067,7 @@ index 0000000..b19854d
 +from openpilot.common.swaglog import cloudlog
 +
 +NOTES = (
++  (12, ("Your own site can also pick the driving model, if you allow it on the 3X",)),
 +  (11, ("Your own site can show your settings, and change them while the car is off, if you allow it on the 3X",)),
 +  (10, ("Your own site gets the health of your car: 12 volt battery, tires and cells",)),
 +  (9, ("Your own site keeps the last range from the dash, not the 0 the car sends as it turns off",)),
