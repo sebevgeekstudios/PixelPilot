@@ -4742,10 +4742,10 @@ index 0000000..51b9dde
 +    self.assertTrue(all(i["can"] is None for i in report["items"]))
 diff --git a/openpilot/selfdrive/ui/sunnypilot/tests/test_trip_upload.py b/openpilot/selfdrive/ui/sunnypilot/tests/test_trip_upload.py
 new file mode 100644
-index 0000000..f7c8e59
+index 0000000..bf9d2ab
 --- /dev/null
 +++ b/openpilot/selfdrive/ui/sunnypilot/tests/test_trip_upload.py
-@@ -0,0 +1,629 @@
+@@ -0,0 +1,645 @@
 +"""
 +Copyright (c) 2021-, sunnypilot, and a number of other contributors.
 +
@@ -4993,6 +4993,22 @@ index 0000000..f7c8e59
 +      self.assertTrue(worker.step())  # normal on the road
 +    with mock.patch.object(trip_upload, "free_memory", return_value=100.0):
 +      self.assertFalse(worker.step())
++
++  def test_it_rests_while_driving_only(self):
++    worked, slept, is_parked = [1.0], [], [False]
++    rests = trip_upload.Rests(lambda: is_parked[0], lambda: worked[0], slept.append)
++    for more in (.01, .02, 5.0):  # the last is one long piece
++      worked[0] += more
++      rests.rest()
++    self.assertEqual([round(x, 3) for x in slept], [.02, .04, trip_upload.REST_LONGEST])
++    is_parked[0] = True
++    worked[0] += 1
++    rests.rest()
++    self.assertEqual(len(slept), 3)
++    is_parked[0] = False  # what it did while parked does not count
++    worked[0] += .01
++    rests.rest()
++    self.assertEqual(round(slept[-1], 3), .02)
 +
 +  def test_a_recording_it_cannot_read(self):
 +    self.record(ROUTE, 0)
@@ -7915,10 +7931,10 @@ index 0000000..072dc7a
 +  return {"now": now | {"t": rows[-1]["t"], "at": place(rows, True)}, "drive": describe(sums(drive)), "line": points}
 diff --git a/openpilot/sunnypilot/selfdrive/ui/trip_reader.py b/openpilot/sunnypilot/selfdrive/ui/trip_reader.py
 new file mode 100644
-index 0000000..0f194e8
+index 0000000..a371a39
 --- /dev/null
 +++ b/openpilot/sunnypilot/selfdrive/ui/trip_reader.py
-@@ -0,0 +1,109 @@
+@@ -0,0 +1,111 @@
 +"""
 +Copyright (c) 2021-, sunnypilot, and a number of other contributors.
 +
@@ -7934,6 +7950,7 @@ index 0000000..0f194e8
 +from openpilot.sunnypilot.selfdrive.ui import trip_signals
 +
 +RAW_EVERY, RAW_WINDOW = 10, 2.2  # seconds. The slowest messages come every 2 seconds
++PIECE = 1 << 18  # bytes to unpack at a time, so it can rest in between
 +
 +AVERAGED = ("v", "kw", "volt", "amp", "accel", "angle", "ahead")
 +LATEST = ("soc", "soc_bms", "soc_fine", "bat_lo", "bat_hi", "coolant_1", "coolant_2", "out", "cabin", "odo", "tp1", "tp2", "tp3", "tp4", "lat", "lon", "alt",
@@ -7947,7 +7964,8 @@ index 0000000..0f194e8
 +
 +def minute(path):
 +  with open(path, "rb") as f:
-+    data = zstandard.ZstdDecompressor().stream_reader(f).read()
++    unpacked = zstandard.ZstdDecompressor().stream_reader(f)
++    data = b"".join(iter(lambda: unpacked.read(PIECE), b""))
 +  rows, raw, volts, clock = {}, {}, None, None
 +
 +  def row(t):
@@ -8549,10 +8567,10 @@ index 0000000..f6bf304
 +      self._enabled = False
 diff --git a/openpilot/sunnypilot/selfdrive/ui/trip_upload.py b/openpilot/sunnypilot/selfdrive/ui/trip_upload.py
 new file mode 100644
-index 0000000..7bb8d13
+index 0000000..381df2a
 --- /dev/null
 +++ b/openpilot/sunnypilot/selfdrive/ui/trip_upload.py
-@@ -0,0 +1,487 @@
+@@ -0,0 +1,508 @@
 +"""
 +Copyright (c) 2021-, sunnypilot, and a number of other contributors.
 +
@@ -8562,11 +8580,12 @@ index 0000000..7bb8d13
 +Sends your trips to your own site. It does nothing unless you put /data/x3_upload.json on the device, with the address of
 +your site and its upload key. PixelPilot comes without one.
 +
-+It is a program of its own, started by the interface. It gets only the processor time that nothing else wants, reads only
-+recordings that are finished, and listens to none of the messages that the driving software sends. Each finished minute is
-+boiled down and kept in /data/pixelpilot. While you drive, if you switched that on, one small file with the drive so far goes
-+out each minute. The whole trip follows when you have parked. A few words go along about how far it is, so the site can say
-+if it has everything, and if the device can be reached. trip_settings.py has the settings, if you switched that on.
++It is a program of its own, started by the interface. It gets only the processor time that nothing else wants, rests between
++small pieces of work while you drive, reads only recordings that are finished, and listens to none of the messages that the
++driving software sends. Each finished minute is boiled down and kept in /data/pixelpilot. While you drive, if you switched that
++on, one small file with the drive so far goes out each minute. The whole trip follows when you have parked. A few words go along
++about how far it is, so the site can say if it has everything, and if the device can be reached. trip_settings.py has the
++settings, if you switched that on.
 +"""
 +import argparse
 +import glob
@@ -8604,6 +8623,8 @@ index 0000000..7bb8d13
 +HOT_PARKED, HOT_DRIVING = 65, 85  # degrees. Above 75 a parked 3X will not start a drive
 +LEAST_MEMORY = 500           # MB
 +READ_TIMEOUT = 180           # seconds
++WORK, REST = .01, 2          # while driving it reads this many seconds, then rests this many times as long. A minute takes it half a minute
++REST_LONGEST = .5            # seconds
 +TRIES = 3
 +WAIT_LONGEST = 900.0         # seconds between two tries when the site cannot be reached
 +
@@ -8869,6 +8890,23 @@ index 0000000..7bb8d13
 +    os.sched_setaffinity(0, LITTLE_CORES & os.sched_getaffinity(0) or os.sched_getaffinity(0))
 +
 +
++class Rests:
++  """Has this program rest between small pieces of work while you drive. Lowest in line is not enough: it also takes the memory's time,
++  and that kept the driving model waiting."""
++  def __init__(self, is_parked=parked, worked=time.process_time, sleep=time.sleep):
++    self.is_parked, self.worked, self.sleep = is_parked, worked, sleep
++    self.since = worked()
++
++  def start(self):
++    signal.signal(signal.SIGPROF, self.rest)
++    signal.setitimer(signal.ITIMER_PROF, WORK, WORK)  # counts only the time that it works
++
++  def rest(self, *_):
++    if not self.is_parked():
++      self.sleep(min(REST_LONGEST, REST * max(0.0, self.worked() - self.since)))
++    self.since = self.worked()
++
++
 +def read(path):
 +  """In a process of its own, so its memory is given back and it cannot hang this one."""
 +  done = subprocess.run([sys.executable, "-m", "openpilot.sunnypilot.selfdrive.ui.trip_upload", "--read", path],
@@ -9016,6 +9054,7 @@ index 0000000..7bb8d13
 +  a = parser.parse_args()
 +  step_back()
 +  if a.read:
++    Rests().start()
 +    from openpilot.sunnypilot.selfdrive.ui.trip_reader import minute
 +    json.dump(minute(a.read), sys.stdout, separators=(",", ":"))
 +    return
@@ -9042,10 +9081,10 @@ index 0000000..7bb8d13
 +  main()
 diff --git a/openpilot/sunnypilot/selfdrive/ui/update_notes.py b/openpilot/sunnypilot/selfdrive/ui/update_notes.py
 new file mode 100644
-index 0000000..833589d
+index 0000000..cb5f6a6
 --- /dev/null
 +++ b/openpilot/sunnypilot/selfdrive/ui/update_notes.py
-@@ -0,0 +1,103 @@
+@@ -0,0 +1,104 @@
 +"""
 +Copyright (c) 2021-, sunnypilot, and a number of other contributors.
 +
@@ -9067,6 +9106,7 @@ index 0000000..833589d
 +from openpilot.common.swaglog import cloudlog
 +
 +NOTES = (
++  (13, ("Uploading to your own site while you drive takes smaller bites, so it stays out of the way of the driving model",)),
 +  (12, ("Your own site can also pick the driving model, if you allow it on the 3X",)),
 +  (11, ("Your own site can show your settings, and change them while the car is off, if you allow it on the 3X",)),
 +  (10, ("Your own site gets the health of your car: 12 volt battery, tires and cells",)),
