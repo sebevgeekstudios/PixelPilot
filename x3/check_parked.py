@@ -162,6 +162,16 @@ with OpenpilotPrefix():
   from openpilot.selfdrive.ui.layouts.onboarding import OnboardingWindow, OnboardingState
   w=OnboardingWindow(); gui_app.push_widget(w); run(.2); assert w._state==OnboardingState.TERMS; w._terms._on_accept(); run(.2); assert w._state==OnboardingState.SUNNYLINK_CONSENT
   w._sunnylink.consent_page._handle_choice("disable"); run(.2); assert w._state==OnboardingState.ONBOARDING; gui_app.pop_widget(); run(.1); print("the pages of a first boot come up")
+  # a charge, as trip_charge.py writes it, on the real home screen. Then a damaged file, and one that is old
+  import json
+  from openpilot.sunnypilot.selfdrive.ui.charge_view import ChargeView
+  file=tempfile.mktemp(); h._scene._charges=ChargeView(file); wall=datetime.datetime.now().timestamp(); said={}
+  def charge(**more):
+    with open(file,"w") as f: json.dump({"active":True,"start":wall-3000,"end":wall,"from":60.,"to":70.,"kwh":7.5,"last":{"kw":10.5}}|more,f)
+    os.utime(file,(wall,wall+len(said))); said[len(said)]=1; h._scene._refreshed=float("-inf"); run(.2); return h._scene._charge
+  awake=device._awake; assert charge() is not None and h._scene._charge.goal==80; assert charge(active=False) is None; assert charge(last=None) is None; assert charge(end=wall-900) is None; assert charge() is not None
+  ui_state.ignition=True; h._scene._refreshed=float("-inf"); run(.2); assert h._scene is not None and h._scene._charge is None; ui_state.ignition=False; os.remove(file); h._scene._refreshed=float("-inf"); run(.2)
+  assert h._scene is not None and h._scene._charge is None and device._awake==awake; print("the home screen shows a charge, and only a real one")
   with mock.patch.object(type(h._scene),"draw_background",side_effect=RuntimeError("test")): run(.1)
   assert h._scene is None; run(.2); print("a broken scene leaves the stock home")
 sys.stdout.flush(); os._exit(0)

@@ -1291,10 +1291,10 @@ index 44fc669..2dca94a 100644
 +                  self.header_rect.y + (self.header_rect.height - ROWS * BRAND_BLOCK) / 2, BRAND_BLOCK)
 diff --git a/openpilot/selfdrive/ui/sunnypilot/layouts/home_scene.py b/openpilot/selfdrive/ui/sunnypilot/layouts/home_scene.py
 new file mode 100644
-index 0000000..0e481c3
+index 0000000..04f45e2
 --- /dev/null
 +++ b/openpilot/selfdrive/ui/sunnypilot/layouts/home_scene.py
-@@ -0,0 +1,286 @@
+@@ -0,0 +1,301 @@
 +"""
 +Copyright (c) 2021-, sunnypilot, and a number of other contributors.
 +
@@ -1303,7 +1303,7 @@ index 0000000..0e481c3
 +
 +The home screen of the comma 3X: a greeting, your car and whether it is ready, over the little car, parked in the season
 +and under the sky as they are outside right now. Along the bottom are your week, your last drive and your bests, or
-+today's trip on a day with several stops.
++today's trip on a day with several stops. While the car charges it is plugged in, and the greeting makes way for how full it is.
 +
 +The device keeps no time zone, so the time of day is worked out from its last GPS position. Without one, or before the
 +clock is set, it says "Welcome back" under an evening sky.
@@ -1320,6 +1320,7 @@ index 0000000..0e481c3
 +from openpilot.selfdrive.ui.sunnypilot.layouts.look import car_paint, season_now
 +from openpilot.selfdrive.ui.ui_state import ui_state
 +from openpilot.sunnypilot.selfdrive.ui.car_name import current_car
++from openpilot.sunnypilot.selfdrive.ui.charge_view import ChargeNow, ChargeView
 +from openpilot.sunnypilot.selfdrive.ui.drive_log import Best, Trip, Week
 +from openpilot.sunnypilot.selfdrive.ui.sky import last_position, local_hour, moon_phase, sun_height
 +from openpilot.system.ui.lib.application import gui_app, FontWeight
@@ -1401,8 +1402,19 @@ index 0000000..0e481c3
 +  return trn("{n} stop", "{n} stops", stops).format(n=stops)
 +
 +
++def charge_words(charge: ChargeNow) -> tuple[str, str, str]:
++  """In the places of the greeting, the car, and whether it is ready."""
++  if charge.minutes is not None:
++    words = (tr("Full in about {t}") if charge.goal == 100 else tr("80% in about {t}")).format(t=duration_text(charge.minutes * 60))
++  else:
++    words = tr("{n} kWh added").format(n=f"{charge.added:.1f}")
++  return f"{math.floor(charge.level)}%", tr("Charging at {n} kW").format(n=f"{charge.kw:.1f}" if charge.kw < 20 else f"{charge.kw:.0f}"), words
++
++
 +class HomeScene:
 +  def __init__(self):
++    self._charges = ChargeView()
++    self._charge: ChargeNow | None = None
 +    self._scene: PixelScene | None = None
 +    self._season: Season = season_now()
 +    self._hour = EVENING
@@ -1435,6 +1447,7 @@ index 0000000..0e481c3
 +    self._phase = moon_phase(now) if now else None
 +    self._car = current_car(ui_state)
 +    self._always_offroad = ui_state.params.get_bool("OffroadMode")
++    self._charge = self._charges.now(now.timestamp()) if now and not ui_state.ignition else None
 +    self._week = ui_state.drive_memory.week(ui_state.params)
 +    self._trip = ui_state.drive_memory.trip(ui_state.params)
 +
@@ -1451,7 +1464,7 @@ index 0000000..0e481c3
 +    place = screen[:, round(rect.x * k):round((rect.x + rect.width) * k)]
 +    # as high as the screen and not turned on its side, or these are not the pixels of this place
 +    whole = rect.y == 0 and round(rect.height * k) == screen.shape[0]
-+    painted = self._hour, self._season.name, self._phase_step(), car_paint(), place.shape
++    painted = self._hour, self._season.name, self._phase_step(), car_paint(), self._charge is not None, place.shape
 +    if whole and self._pixels is not None and self._painted == painted:
 +      np.copyto(place, self._pixels)
 +      self._keep_some_of_before(place, now)
@@ -1481,7 +1494,7 @@ index 0000000..0e481c3
 +
 +  def _draw_scene(self, rect: rl.Rectangle) -> None:
 +    scene = PixelScene(rect.width, rect.height, self._season, HORIZON, CAR_AT, car_paint())
-+    scene.paint(self._hour, 2.0, TRAVEL, lamps=0.0, sun_x=SUN_AT, phase=self._phase)
++    scene.paint(self._hour, 2.0, TRAVEL, lamps=0.0, sun_x=SUN_AT, phase=self._phase, charging=self._charge is not None)
 +    if self._scene is not None:
 +      self._scene.close()
 +    self._scene = scene  # it has to stay until this frame is on the screen
@@ -1504,10 +1517,12 @@ index 0000000..0e481c3
 +  def draw_content(self, rect: rl.Rectangle, alerts: list[str], room_on_the_right: float = 0) -> None:
 +    room = rect.width - room_on_the_right
 +    x, y = rect.x + 20, rect.y + 60
-+    self._text(self._greeting, x, y, self._fit(self._greeting, (150, 120, 96), FontWeight.SEMI_BOLD, room - 40), FontWeight.SEMI_BOLD)
-+    car = self._car or tr("No car detected yet")
++    charge = charge_words(self._charge) if self._charge is not None else None
++    top = charge[0] if charge else self._greeting
++    self._text(top, x, y, self._fit(top, (150, 120, 96), FontWeight.SEMI_BOLD, room - 40), FontWeight.SEMI_BOLD)
++    car = charge[1] if charge else self._car or tr("No car detected yet")
 +    self._text(car, x + 4, y + 185, self._fit(car, (68, 56, 46), FontWeight.NORMAL, room - 40), FontWeight.NORMAL, 0.72)
-+    words, tint = readiness(alerts, self._car, self._always_offroad)
++    words, tint = (charge[2], GREEN) if charge and not alerts else readiness(alerts, self._car, self._always_offroad)
 +    most = min(room - 40, rect.width * 0.62) - 190  # clear of the little car
 +    size = self._fit(words, (48, 42, 36), FontWeight.MEDIUM, most)
 +    while len(words) > 4 and measure_text_cached(gui_app.font(FontWeight.MEDIUM), words, size).x > most:
@@ -2443,6 +2458,73 @@ index 0000000..e2cb81e
 +    rl.draw_circle_v(rl.Vector2(x + PADDING + DOT_RADIUS, y + HEIGHT / 2), DOT_RADIUS, rl.Color(*dot, int(255 * self._alpha)))
 +    place = rl.Vector2(round(x + PADDING + 2 * DOT_RADIUS + DOT_GAP), round(y + (HEIGHT - size.y) / 2))
 +    rl.draw_text_ex(self._font, words, place, FONT_SIZE, 0, rl.Color(255, 255, 255, int(235 * self._alpha)))
+diff --git a/openpilot/selfdrive/ui/sunnypilot/tests/test_charge_view.py b/openpilot/selfdrive/ui/sunnypilot/tests/test_charge_view.py
+new file mode 100644
+index 0000000..67a13bc
+--- /dev/null
++++ b/openpilot/selfdrive/ui/sunnypilot/tests/test_charge_view.py
+@@ -0,0 +1,61 @@
++"""
++Copyright (c) 2021-, sunnypilot, and a number of other contributors.
++
++This file is part of sunnypilot and is licensed under the MIT License.
++See the LICENSE.md file in the root directory for more details.
++"""
++import json
++import os
++import tempfile
++import unittest
++
++from openpilot.sunnypilot.selfdrive.ui.charge_view import ChargeView, charge_of
++from openpilot.sunnypilot.selfdrive.ui.trip_charge import Charging
++from openpilot.sunnypilot.selfdrive.ui.trip_upload import load, save
++
++NOON = 1_790_000_000
++
++
++def charge(level=70.0, start=60.0, kwh=7.5, kw=10.0, **last):
++  return {"active": True, "start": NOON - 3000, "end": NOON, "from": start, "to": level, "kwh": kwh, "last": {"kw": kw, **last}}
++
++
++class TestChargeView(unittest.TestCase):
++  def test_at_home_it_is_worked_out_from_what_was_added(self):
++    c = charge_of(charge(), NOON + 30)
++    self.assertEqual((c.level, c.kw, c.goal, c.minutes), (70, 10, 80, 45))  # 0.75 kWh for each percent
++    self.assertEqual(charge_of(charge(level=90), NOON).goal, 100)
++    self.assertIsNone(charge_of(charge(level=61), NOON).minutes)  # too early to tell
++
++  def test_a_fast_charger_goes_by_the_car(self):
++    self.assertEqual(charge_of(charge(kw=200, to_80=12), NOON).minutes, 12)
++    self.assertEqual(charge_of(charge(level=85, kw=60, to_full=30), NOON).minutes, 30)
++    self.assertIsNone(charge_of(charge(kw=200, to_80=None), NOON).minutes)
++
++  def test_not_charging(self):
++    for data, now in ((charge() | {"active": False}, NOON), (charge(), NOON + 200), (charge(), NOON - 9000), (charge(kw=0), NOON), (None, NOON), ([], NOON)):
++      self.assertIsNone(charge_of(data, now))
++
++  def test_it_reads_what_the_uploader_writes(self):
++    with tempfile.TemporaryDirectory() as folder:
++      path, clock = os.path.join(folder, "charging.json"), [0.0]
++      power = [10.0]
++      from openpilot.selfdrive.ui.sunnypilot.tests.test_trip_charge import said
++      charging, view = Charging(folder, load, save, lambda: clock[0], lambda: NOON + clock[0], lambda: said(amp=-power[0])), ChargeView(path)
++      self.assertIsNone(view.now(NOON))
++      for _ in range(8):
++        charging.step()
++        clock[0] += 10
++      self.assertEqual(view.now(NOON + clock[0]).level, 66.5)
++      power[0] = 0.0
++      for _ in range(4):
++        charging.step()
++        clock[0] += 10
++      self.assertIsNone(view.now(NOON + clock[0]))  # at once, not after it is too old
++      with open(path, "w") as f:
++        f.write(json.dumps([1])[:2])
++      self.assertIsNone(view.now(NOON + clock[0]))
++
++
++if __name__ == "__main__":
++  unittest.main()
 diff --git a/openpilot/selfdrive/ui/sunnypilot/tests/test_drive_art.py b/openpilot/selfdrive/ui/sunnypilot/tests/test_drive_art.py
 new file mode 100644
 index 0000000..c4ae707
@@ -3309,10 +3391,10 @@ index 0000000..1acafa2
 +    assert self.meter.line == 0 and self.meter.number == 0 and self.meter.gap is None
 diff --git a/openpilot/selfdrive/ui/sunnypilot/tests/test_home_scene.py b/openpilot/selfdrive/ui/sunnypilot/tests/test_home_scene.py
 new file mode 100644
-index 0000000..bf26254
+index 0000000..ee1d3bc
 --- /dev/null
 +++ b/openpilot/selfdrive/ui/sunnypilot/tests/test_home_scene.py
-@@ -0,0 +1,26 @@
+@@ -0,0 +1,32 @@
 +"""
 +Copyright (c) 2021-, sunnypilot, and a number of other contributors.
 +
@@ -3321,7 +3403,8 @@ index 0000000..bf26254
 +"""
 +from openpilot.common.test import OpenpilotTestCase
 +from openpilot.selfdrive.selfdrived.alertmanager import OFFROAD_ALERTS
-+from openpilot.selfdrive.ui.sunnypilot.layouts.home_scene import AMBER, GREEN, readiness, short_alert
++from openpilot.selfdrive.ui.sunnypilot.layouts.home_scene import AMBER, GREEN, charge_words, readiness, short_alert
++from openpilot.sunnypilot.selfdrive.ui.charge_view import ChargeNow
 +
 +
 +class TestHomeScene(OpenpilotTestCase):
@@ -3334,6 +3417,11 @@ index 0000000..bf26254
 +    for key, alert in OFFROAD_ALERTS.items():
 +      words = short_alert(alert["text"].replace("%1", "sample"))
 +      assert 0 < len(words) <= 60, (key, words)
++
++  def test_charging(self):
++    self.assertEqual(charge_words(ChargeNow(66.5, 10.52, 8.2, 80, 58.0)), ("66%", "Charging at 10.5 kW", "80% in about 58 min"))
++    self.assertEqual(charge_words(ChargeNow(91, 213.4, 1.14, 100, None)), ("91%", "Charging at 213 kW", "1.1 kWh added"))
++    self.assertEqual(charge_words(ChargeNow(85, 10, 9, 100, 95.0))[2], "Full in about 1 h 35 min")
 +
 +  def test_readiness(self):
 +    self.assertEqual(readiness(["Device overheated. Wait."], "Ioniq 5", False), ("Device overheated", AMBER))
@@ -3634,10 +3722,10 @@ index 0000000..faa95c3
 +    self.assertEqual(birthday_of([12, 31]), (12, 31))
 diff --git a/openpilot/selfdrive/ui/sunnypilot/tests/test_pixel_scene.py b/openpilot/selfdrive/ui/sunnypilot/tests/test_pixel_scene.py
 new file mode 100644
-index 0000000..9079cc9
+index 0000000..a20809d
 --- /dev/null
 +++ b/openpilot/selfdrive/ui/sunnypilot/tests/test_pixel_scene.py
-@@ -0,0 +1,128 @@
+@@ -0,0 +1,137 @@
 +"""
 +Copyright (c) 2021-, sunnypilot, and a number of other contributors.
 +
@@ -3733,6 +3821,15 @@ index 0000000..9079cc9
 +  def test_sprites_are_even(self):
 +    for cells in (p.HEART, p.SMALL_HEART, p.BALLOON, p.TURKEY, p.LADY):
 +      self.assertEqual(len({len(line) for line in cells}), 1, cells)
++
++  def test_it_is_plugged_in_while_it_charges(self):
++    for size, horizon, car_at in (((1860, 1080), 0.545, 0.78), ((824, 960), 0.88, 0.5)):
++      for hour in (13, 22):
++        scene = p.PixelScene(*size, p.PLAIN_WINTER, horizon, car_at)
++        before = scene.paint(hour, 0, 0).copy()
++        rows, columns = np.nonzero(np.abs(scene.paint(hour, 0, 0, charging=True) - before).max(axis=2) > 20)
++        self.assertGreater(len(rows), 150)
++        self.assertLess(columns.max(), scene.car_x + 20)  # the front of the car is as it was
 +
 +  def test_july_4th_has_flags(self):
 +    """Along the whole road, in red, white and blue, also after a long drive."""
@@ -4102,6 +4199,76 @@ index 0000000..04a8005
 +  def test_slow_from_the_start_is_not_traffic(self):
 +    self.drive(900, 6)
 +    assert self.watch.seconds is None
+diff --git a/openpilot/selfdrive/ui/sunnypilot/tests/test_trip_backup.py b/openpilot/selfdrive/ui/sunnypilot/tests/test_trip_backup.py
+new file mode 100644
+index 0000000..47e6f8a
+--- /dev/null
++++ b/openpilot/selfdrive/ui/sunnypilot/tests/test_trip_backup.py
+@@ -0,0 +1,64 @@
++"""
++Copyright (c) 2021-, sunnypilot, and a number of other contributors.
++
++This file is part of sunnypilot and is licensed under the MIT License.
++See the LICENSE.md file in the root directory for more details.
++"""
++import base64
++import json
++import os
++import tempfile
++
++from openpilot.common.params import Params
++from openpilot.common.test import OpenpilotTestCase
++from openpilot.sunnypilot.selfdrive.ui import trip_backup
++
++
++class TestBackup(OpenpilotTestCase):
++  def setUp(self):
++    super().setUp()
++    self.params, folder = Params(), tempfile.TemporaryDirectory()
++    self.addCleanup(folder.cleanup)
++    self.path = os.path.join(folder.name, "options.json")
++    self.write({"car_color": "teal"})
++
++  def write(self, data):
++    with open(self.path, "w") as f:
++      json.dump(data, f)
++
++  def test_there_and_back(self):
++    p = self.params
++    p.put_bool("BlindSpot", True, block=True)
++    p.put("LongitudinalPersonality", 2, block=True)
++    backup = json.loads(json.dumps(trip_backup.make(p, self.path)))
++    self.assertEqual(trip_backup.differences(backup, p, self.path), [])
++    p.put_bool("BlindSpot", False, block=True)
++    p.put("LongitudinalPersonality", 0, block=True)
++    self.write({"car_color": "red"})
++    self.assertEqual([k for k, _, _ in trip_backup.differences(backup, p, self.path)], ["BlindSpot", "LongitudinalPersonality", "PixelPilot's own switches"])
++    changed, refused = trip_backup.apply(backup, p, self.path, lambda: True)
++    self.assertEqual((len(changed), refused), (3, []))
++    self.assertEqual((p.get_bool("BlindSpot"), p.get("LongitudinalPersonality"), trip_backup.options(self.path)), (True, 2, {"car_color": "teal"}))
++
++  def test_no_keys_and_no_ways_in(self):
++    p = self.params
++    p.put("GithubUsername", "someone", block=True)
++    p.put("GithubSshKeys", "ssh-ed25519 AAAA", block=True)
++    p.put_bool("SshEnabled", True, block=True)
++    backup = trip_backup.make(p, self.path)
++    self.assertFalse(trip_backup.NEVER & set(backup["settings"]))
++    self.assertNotIn(base64.b64encode(b"someone").decode(), json.dumps(backup))
++    for k, v in (("SshEnabled", b"False"), ("GithubSshKeys", b"ssh-ed25519 EVIL"), ("DoReboot", b"1")):  # nor does one put them there
++      backup["settings"][k] = base64.b64encode(v).decode()
++    self.assertEqual(trip_backup.differences(backup, p, self.path), [])
++
++  def test_not_with_the_car_on_and_not_from_nonsense(self):
++    self.params.put_bool("BlindSpot", True, block=True)
++    backup = trip_backup.make(self.params, self.path)
++    self.params.put_bool("BlindSpot", False, block=True)
++    with self.assertRaises(RuntimeError):
++      trip_backup.apply(backup, self.params, self.path, lambda: False)
++    self.assertFalse(self.params.get_bool("BlindSpot"))
++    for wrong in (None, [], {}, {"kind": "other", "settings": {}}):
++      with self.assertRaises(ValueError):
++        trip_backup.differences(wrong, self.params, self.path)
 diff --git a/openpilot/selfdrive/ui/sunnypilot/tests/test_trip_charge.py b/openpilot/selfdrive/ui/sunnypilot/tests/test_trip_charge.py
 new file mode 100644
 index 0000000..fce8585
@@ -4994,10 +5161,10 @@ index 0000000..51b9dde
 +    self.assertTrue(all(i["can"] is None for i in report["items"]))
 diff --git a/openpilot/selfdrive/ui/sunnypilot/tests/test_trip_upload.py b/openpilot/selfdrive/ui/sunnypilot/tests/test_trip_upload.py
 new file mode 100644
-index 0000000..3f7ac09
+index 0000000..b5cf971
 --- /dev/null
 +++ b/openpilot/selfdrive/ui/sunnypilot/tests/test_trip_upload.py
-@@ -0,0 +1,666 @@
+@@ -0,0 +1,851 @@
 +"""
 +Copyright (c) 2021-, sunnypilot, and a number of other contributors.
 +
@@ -5106,8 +5273,9 @@ index 0000000..3f7ac09
 +    def reader(path):
 +      m = trip_upload.re.search(r"/([0-9a-f]+)--([0-9a-f]+)--(\d+)/", path)
 +      made_one = made(f"{m[1]}-{m[2]}", int(m[3]))
-+      return made_one["clock"], made_one["rows"], made_one["raw"]
++      return made_one["clock"], made_one["rows"], made_one["raw"], {"model": "Test model"}
 +    more.setdefault("reader", reader)
++    more.setdefault("backups", mock.Mock())
 +    return Worker(Uploader(self.site.settings, self.store), root=self.root, is_parked=lambda: self.parked, clock=lambda: self.now, **more)
 +
 +  def run_out(self, worker):
@@ -5314,7 +5482,7 @@ index 0000000..3f7ac09
 +    self.now += 60
 +    self.run_out(worker)
 +    self.assertEqual(self.site.reports, [{"driving": False, "done": False, "left": 2}, {"driving": False, "done": False, "left": 1},
-+                                         {"driving": False, "done": True, "left": 0}])
++                                         {"driving": False, "done": True, "left": 0, "look": []}])
 +
 +  def test_a_minute_that_was_only_just_finished_counts(self):
 +    self.record(ROUTE, 0)
@@ -5329,7 +5497,7 @@ index 0000000..3f7ac09
 +      os.utime(p, (trip_upload.wall_time() - 100,) * 2)
 +    self.now += 60
 +    self.run_out(worker)
-+    self.assertEqual(self.site.reports[-1], {"driving": False, "done": True, "left": 0})
++    self.assertEqual(self.site.reports[-1], {"driving": False, "done": True, "left": 0, "look": []})
 +
 +  def test_a_sign_of_life_now_and_then(self):
 +    self.record(ROUTE, 0)
@@ -5353,7 +5521,7 @@ index 0000000..3f7ac09
 +    self.site.settings["driving"] = True
 +    worker.step()
 +    worker.step()
-+    self.assertEqual(self.site.reports[count:], [{"driving": True, "done": False, "left": 0}])
++    self.assertEqual(self.site.reports[count:], [{"driving": True, "done": False, "left": 0, "look": []}])
 +    self.now += 60
 +    self.record(LATER, 0)
 +    worker.step()
@@ -5370,7 +5538,7 @@ index 0000000..3f7ac09
 +        raise ValueError
 +      return good(path)
 +    self.run_out(self.worker(reader=reader))
-+    self.assertEqual(self.site.reports[-1], {"driving": False, "done": True, "left": 0})
++    self.assertEqual(self.site.reports[-1], {"driving": False, "done": True, "left": 0, "look": []})
 +
 +  def test_a_site_that_does_not_know_them(self):
 +    self.site.old = True
@@ -5385,6 +5553,179 @@ index 0000000..3f7ac09
 +    with mock.patch.object(trip_upload, "hottest", return_value=70.0):
 +      self.worker().step()
 +    self.assertEqual(self.site.reports, [{"driving": False, "done": False, "left": 1}])
++
++
++class TestAlerts(WithSite):
++  def drive(self, volts, psi=35):
++    """A reader of minutes with these volts on the 12 volt side, the oldest first."""
++    def reader(path):
++      n = int(path.split("--")[-1].split("/")[0])
++      m = made(ROUTE, n)
++      for row in m["rows"]:
++        row[trip_reader.COLS.index("v12")] = volts[n]
++        for k in trip_maker.TIRES:
++          row[trip_reader.COLS.index(k)] = psi
++      return m["clock"], m["rows"], m["raw"], {"model": ""}
++    return reader
++
++  def test_on_the_road_it_takes_two_minutes_in_a_row(self):
++    self.site.settings["driving"], self.parked = True, False
++    worker = self.worker(reader=self.drive([14.1, 11.5, 14.1, 11.5, 11.4]))
++    seen = []
++    for n in range(5):
++      self.record(ROUTE, n)
++      self.now += 60
++      self.run_out(worker)
++      seen.append(sorted(worker.alarms))
++    self.assertEqual(seen, [[], [], [], [], ["v12-now"]])
++    self.assertEqual(self.site.reports[-1]["look"], ["v12-now"])
++
++  def test_it_is_forgotten_with_the_next_drive(self):
++    worker = self.worker()
++    worker.alarms = {"tires-now"}
++    self.record(ROUTE, 0)
++    self.run_out(worker)
++    self.assertEqual(self.site.reports[-1]["look"], ["tires-now"])  # it still counts once you have parked
++    self.parked = False
++    worker.step()
++    self.assertEqual(worker.alarms, set())
++
++  def test_low_tires(self):
++    for psi, found in ((35, []), (25, ["tires-now"]), (0, []), (None, [])):  # 0 is no value yet
++      _, rows, _, _ = self.drive([14], psi)("x--0/rlog.zst")
++      self.assertEqual(trip_maker.alarm({"cols": trip_reader.COLS, "rows": rows}), found, psi)
++
++  def test_nothing_is_said_before_the_index_is_made(self):
++    self.record(ROUTE, 0)
++    worker = self.worker()
++    self.assertIsNone(worker.look(True, True))
++
++
++class TestReadAgain(WithSite):
++  def test_what_an_older_version_read_gets_the_model(self):
++    for n in range(3):
++      self.store.add(made(ROUTE, n))  # as it was: without a model
++    self.record(ROUTE, 1)
++    self.record(ROUTE, 2)  # the recording of minute 0 is gone
++    worker = self.worker()
++    self.run_out(worker)
++    self.assertEqual([m.get("model") for m in self.store.minutes(ROUTE)], [None, "Test model", "Test model"])
++    self.assertEqual(len(self.store.minutes(ROUTE, "raw")), 3)
++    with trip_upload.gzip.open(self.store.path(ROUTE, "signals"), "rt") as f:
++      self.assertEqual(len(f.readlines()), 3)  # nothing twice
++    self.assertEqual(json.loads(self.site.files["app"])["trips"][0]["drives"][0]["model"], "Test model")
++    self.assertIn(b"Test model", self.site.files[f"log-{ROUTE}-signals"])
++    count = len(self.site.asked)
++    self.run_out(self.worker())  # and after a restart there is nothing more to do
++    self.assertEqual(len(self.site.asked), count)
++
++  def test_what_cannot_be_read_stays_as_it_was(self):
++    self.store.add(made(ROUTE, 0))
++    self.record(ROUTE, 0)
++    worker = self.worker(reader=mock.Mock(side_effect=OSError))
++    self.run_out(worker)
++    self.assertEqual(len(self.store.minutes(ROUTE)), 1)
++    self.assertFalse(worker.failed)
++
++
++class TestWithoutGps(WithSite):
++  """A drive without a fix was left out once, and the site said that all was there."""
++  def drive(self, route, own):
++    for n in range(3):
++      m = made(route, n) | {"clock": None, "own": own, "model": ""}
++      for r in m["rows"]:
++        for k in ("lat", "lon", "alt"):
++          r[trip_reader.COLS.index(k)] = None
++      self.store.add(m)
++
++  def test_it_goes_by_the_clock_of_the_3x(self):
++    self.store.add(made(ROUTE, 0))
++    self.drive(LATER, NOON + 8 * 3600)
++    self.run_out(self.worker())
++    app = json.loads(self.site.files["app"])
++    self.assertEqual(len(app["trips"]), 2)
++    last = max(app["trips"], key=lambda t: t["start"])
++    self.assertEqual((last["start"], last["drives"][0]["a"]), (NOON + 8 * 3600, None))
++    self.assertGreater(last["miles"], 1)
++    self.assertEqual(app["now"]["at"][1], 20.0)  # the last place that is known
++    self.assertIsNotNone(trip_maker.live(self.store.minutes(LATER), self.store.usable()))
++
++  def test_not_when_that_clock_was_still_behind(self):
++    self.store.add(made(ROUTE, 0))
++    self.drive(LATER, NOON - 90 * 86400)
++    self.run_out(self.worker())
++    self.assertEqual(len(json.loads(self.site.files["app"])["trips"]), 1)
++
++  def test_one_fix_is_better(self):
++    self.assertEqual(trip_maker.clock_of([{"clock": None, "own": NOON + 99}, {"clock": NOON, "own": NOON + 99}]), NOON)
++    self.assertEqual(trip_maker.clock_of([{"clock": None, "own": NOON - 9e6}, {"clock": None, "own": NOON}, {"clock": None}]), NOON)
++    self.assertIsNone(trip_maker.clock_of([{"clock": None}]))
++
++  def test_what_was_left_out_is_read_again(self):
++    self.store.add(made(ROUTE, 0) | {"clock": None})  # by an older version
++    self.record(ROUTE, 0)
++    def reader(path):
++      m = made(ROUTE, 0)
++      return None, m["rows"], m["raw"], {"model": "", "own": NOON}
++    self.run_out(self.worker(reader=reader))
++    self.assertEqual(len(json.loads(self.site.files["app"])["trips"]), 1)
++
++
++class TestBackups(WithSite):
++  def setUp(self):
++    super().setUp()
++    self.mark, self.data, self.uploader = 1, {"settings": {"A": "MQ=="}}, Uploader(self.site.settings, self.store)
++    self.backups = trip_upload.Backups(self.uploader, lambda: self.now, lambda: dict(self.data), lambda: self.mark,
++                                       os.path.join(self.folder.name, "drives.json"))
++
++  def test_some_minutes_after_the_last_change(self):
++    self.backups.step()
++    self.now += 200
++    self.mark = 2
++    self.backups.step()
++    self.now += 200
++    self.backups.step()
++    self.assertEqual(self.site.files, {})
++    self.now += 200
++    self.backups.step()
++    (name, body), = self.site.files.items()
++    self.assertRegex(name, r"^backup-\d{4}-\d\d-\d\d-\d{4}$")
++    self.assertEqual(json.loads(body), self.data)
++    self.mark, self.now = 3, self.now + 1000  # something changed that is not in it
++    self.backups.step()
++    self.now += 1000
++    self.backups.step()
++    self.assertEqual(len(self.site.asked), 1)
++
++  def test_the_totals_go_along_after_each_drive(self):
++    trip_upload.save(self.backups.drives, {"log": {"total": [1, 2]}})
++    self.backups.step()
++    self.backups.step()
++    (name, body), = self.site.files.items()
++    self.assertRegex(name, "^stats-[0-9a-f]{8}$")
++    self.assertEqual((json.loads(body), len(self.site.asked)), ({"log": {"total": [1, 2]}}, 1))
++    trip_upload.save(self.backups.drives, {"log": {"total": [3, 4]}})
++    self.backups.step()
++    self.assertEqual(list(self.site.files), [name])
++    fresh = Uploader(self.site.settings, Store(os.path.join(self.folder.name, "new")))
++    other = trip_upload.Backups(fresh, lambda: self.now, None, lambda: 1, self.backups.drives)
++    other.step()  # a 3X that was set up again
++    self.assertEqual(len(self.site.files), 2)
++
++  def test_only_the_newest_are_kept(self):
++    for i in range(trip_upload.BACKUPS + 3):
++      self.uploader.backup({"settings": i}, f"2027-01-{i + 1:02}-0000")
++    self.assertEqual(sorted(self.site.files), [f"backup-2027-01-{i:02}-0000" for i in range(4, 14)])
++
++  def test_not_while_the_clock_is_behind_or_it_fails(self):
++    self.backups.step()
++    self.now += 1000
++    self.backups.step(newest_known=trip_upload.wall_time() + 1000)
++    self.assertEqual(self.site.files, {})
++    self.backups.run = mock.Mock(side_effect=OSError)
++    self.backups.step()
++    self.backups.step()
++    self.assertEqual(self.backups.run.call_count, 1)
 +
 +
 +class TestStore(WithSite):
@@ -5615,6 +5956,16 @@ index 0000000..3f7ac09
 +      m = log.Event.new_message(logMonoTime=t)
 +      m.init("carState").vEgo = 10.0
 +      events.append(m.to_bytes())
++    m = log.Event.new_message(logMonoTime=int(100e9))
++    entry, = m.init("initData").params.init("entries", 1)
++    entry.key, entry.value = "ModelManager_ActiveBundle", b'{"displayName": "Some Model (May 2026)", "index": 3}'
++    events.append(m.to_bytes())
++    m = log.Event.new_message(logMonoTime=int(101.5e9))
++    m.init("carState").steeringPressed = True
++    events.append(m.to_bytes())
++    m = log.Event.new_message(logMonoTime=int(101e9))
++    m.init("clocks").wallTimeNanos = int((NOON + 2 + 101) * 1e9)
++    events.append(m.to_bytes())
 +    m = log.Event.new_message(logMonoTime=int(101e9))
 +    g = m.init("gpsLocation")
 +    g.hasFix, g.latitude, g.longitude, g.unixTimestampMillis = True, 10.5, 20.5, (NOON + 101) * 1000
@@ -5622,11 +5973,12 @@ index 0000000..3f7ac09
 +    with tempfile.NamedTemporaryFile(suffix=".zst") as f:
 +      f.write(zstandard.compress(b"".join(events)))
 +      f.flush()
-+      clock, rows, _ = trip_reader.minute(f.name)
++      clock, rows, _, more = trip_reader.minute(f.name)
 +    row = dict(zip(trip_reader.COLS, rows[1], strict=True))
-+    self.assertEqual((clock, len(rows)), (NOON, 3))
-+    self.assertEqual({k: row[k] for k in ("t", "v", "volt", "amp", "kw", "soc", "bat_lo", "bat_hi", "lat")},
-+                     {"t": 101, "v": 10.0, "volt": 700, "amp": 20.0, "kw": 14.0, "soc": 80.5, "bat_lo": 14, "bat_hi": 21, "lat": 10.5})
++    self.assertEqual((clock, len(rows), more["model"], more["own"]), (NOON, 3, "Some Model (May 2026)", NOON + 2.0))
++    self.assertEqual([dict(zip(trip_reader.COLS, r, strict=True))["hand"] for r in rows], [0, 1, 0])
++    self.assertEqual({k: row[k] for k in ("t", "volt", "amp", "kw", "soc", "bat_lo", "bat_hi", "lat")},
++                     {"t": 101, "volt": 700, "amp": 20.0, "kw": 14.0, "soc": 80.5, "bat_lo": 14, "bat_hi": 21, "lat": 10.5})
 +
 +
 +class TestStarter(unittest.TestCase):
@@ -6063,6 +6415,72 @@ index 0000000..d9a16ea
 +    return ""
 +  name = car_name(CP.carFingerprint, CP.brand, load_platforms(), ui_state.params.get("CarPlatformBundle"))
 +  return name.split(" (")[0]  # one platform covers several trims, so do not guess which of them this is
+diff --git a/openpilot/sunnypilot/selfdrive/ui/charge_view.py b/openpilot/sunnypilot/selfdrive/ui/charge_view.py
+new file mode 100644
+index 0000000..a452c93
+--- /dev/null
++++ b/openpilot/sunnypilot/selfdrive/ui/charge_view.py
+@@ -0,0 +1,60 @@
++"""
++Copyright (c) 2021-, sunnypilot, and a number of other contributors.
++
++This file is part of sunnypilot and is licensed under the MIT License.
++See the LICENSE.md file in the root directory for more details.
++
++What the home screen shows while the car charges. trip_charge.py measures it and keeps it in a small file, which this only reads.
++It runs only if you set up your own site, so without one there is never a charge here.
++"""
++from dataclasses import dataclass
++import json
++import os
++
++PATH = "/data/pixelpilot/charging.json"
++FRESH = 150.0    # seconds. The file is written once a minute
++FAST_KW = 20.0   # more than any home charger. Those slow down near the end, and the car knows better when
++ENOUGH = 3.0     # percent that has to be added before the rest can be worked out from it
++
++
++@dataclass(frozen=True)
++class ChargeNow:
++  level: float           # percent
++  kw: float
++  added: float           # kWh
++  goal: int              # the level that comes next: 80, or 100
++  minutes: float | None  # until then
++
++
++def charge_of(data, now: float) -> ChargeNow | None:
++  """None when it does not charge, or that was a while ago."""
++  if not isinstance(data, dict) or not data.get("active") or not -FRESH < now - data["end"] < FRESH:
++    return None
++  last, level, kw = data["last"], data["to"], data["last"]["kw"]
++  if level is None or not kw > 0:
++    return None
++  goal, gained, minutes = 80 if level < 80 else 100, level - data["from"], None
++  if kw > FAST_KW:
++    minutes = last.get("to_80" if goal == 80 else "to_full")
++  elif gained >= ENOUGH:
++    minutes = data["kwh"] / gained * (goal - level) / kw * 60
++  return ChargeNow(level, kw, data["kwh"], goal, minutes if minutes and minutes > 0 else None)
++
++
++class ChargeView:
++  """Reads the file again only when it has changed."""
++  def __init__(self, path: str = PATH):
++    self._path = path
++    self._seen: int | None = None
++    self._data = None
++
++  def now(self, wall: float) -> ChargeNow | None:
++    try:
++      changed = os.stat(self._path).st_mtime_ns
++      if changed != self._seen:
++        with open(self._path) as f:
++          self._data = json.load(f)
++        self._seen = changed
++      return charge_of(self._data, wall)
++    except (OSError, ValueError, KeyError, TypeError):  # there is none, or it is not what it should be
++      return None
 diff --git a/openpilot/sunnypilot/selfdrive/ui/drive_log.py b/openpilot/sunnypilot/selfdrive/ui/drive_log.py
 new file mode 100644
 index 0000000..e20842c
@@ -7521,9 +7939,121 @@ index 0000000..c097520
 +    assert self._crawled is not None
 +    return (LEAST_MOVED < self._moved < self._crawled * (CRAWL if limit_known else CRAWL_NO_LIMIT) and
 +            self._behind_a_car > CAR_AHEAD_SHARE * self._crawled)
+diff --git a/openpilot/sunnypilot/selfdrive/ui/trip_backup.py b/openpilot/sunnypilot/selfdrive/ui/trip_backup.py
+new file mode 100644
+index 0000000..39a61ec
+--- /dev/null
++++ b/openpilot/sunnypilot/selfdrive/ui/trip_backup.py
+@@ -0,0 +1,106 @@
++"""
++Copyright (c) 2021-, sunnypilot, and a number of other contributors.
++
++This file is part of sunnypilot and is licensed under the MIT License.
++See the LICENSE.md file in the root directory for more details.
++
++A backup of your settings for your own site: those that sunnypilot itself marks as worth one, and the switches of PixelPilot.
++Keys, and who may get into the 3X, are never in it. Neither is anything about your drives.
++
++trip_upload.py starts this to make one. Putting one back is only done over SSH: with "compare" it reads a backup and tells what
++would change, with "apply" it changes that, with the car off. The site has no way to ask for it.
++"""
++import base64
++import binascii
++import json
++import os
++import sys
++
++OPTIONS = "/data/x3_options.json"
++# keys, ways in, the phone company, what the car measures by itself, and a list that is downloaded again anyway
++NEVER = frozenset(("SecOCKey", "GithubSshKeys", "GithubUsername", "SshEnabled", "AdbEnabled", "EnableCopyparty", "EnableGithubRunner",
++                   "BluetoothAllowed", "GsmApn", "LiveDelay", "ModelManager_ModelsCache", "ModelManager_ModelsCache_Chestnut"))
++LONGEST = 20_000  # bytes of one setting
++
++
++def names(params):
++  from openpilot.common.params import ParamKeyFlag
++  return sorted({k.decode() if isinstance(k, bytes) else k for k in params.all_keys(ParamKeyFlag.BACKUP)} - NEVER)
++
++
++def options(path=OPTIONS):
++  try:
++    with open(path) as f:
++      found = json.load(f)
++    return found if isinstance(found, dict) else None
++  except (OSError, ValueError):
++    return None
++
++
++def make(params, path=OPTIONS):
++  """Each setting as the bytes that sunnypilot keeps, in base64, so none of them has to be understood here."""
++  from openpilot.sunnypilot.sunnylink.utils import get_param_as_byte
++  from openpilot.sunnypilot.selfdrive.ui.trip_reader import model_of
++  kept = {k: get_param_as_byte(k, params) for k in names(params)}
++  return {"kind": "pixelpilot backup", "settings": {k: base64.b64encode(v).decode() for k, v in kept.items() if v is not None and len(v) <= LONGEST},
++          "options": options(path), "model": model_of({"ModelManager_ActiveBundle": get_param_as_byte("ModelManager_ActiveBundle", params)})}
++
++
++def differences(backup, params, path=OPTIONS):
++  """[(name, value now, value in the backup)] as bytes. Only what may be in a backup counts, whatever the file says."""
++  from openpilot.sunnypilot.sunnylink.utils import get_param_as_byte
++  if not isinstance(backup, dict) or backup.get("kind") != "pixelpilot backup" or not isinstance(backup.get("settings"), dict):
++    raise ValueError("not a backup")
++  found = []
++  for k in names(params):
++    if k in backup["settings"]:
++      try:
++        then = base64.b64decode(backup["settings"][k], validate=True)
++      except (binascii.Error, TypeError, ValueError):
++        continue
++      now = get_param_as_byte(k, params)
++      if now != then:
++        found.append((k, now, then))
++  now, then = options(path), backup.get("options")
++  if isinstance(then, dict) and now != then:
++    found.append(("PixelPilot's own switches", json.dumps(now).encode(), json.dumps(then).encode()))
++  return found
++
++
++def apply(backup, params, path=OPTIONS, parked=None):
++  """Gives (changed, refused). It stops when the car goes on."""
++  from openpilot.sunnypilot.sunnylink.utils import save_param_from_base64_encoded_string
++  parked = parked or (lambda: params.get_bool("IsOffroad"))
++  changed, refused = [], []
++  for k, _, then in differences(backup, params, path):
++    if not parked():
++      raise RuntimeError("the car is on")
++    try:
++      if k in backup["settings"]:
++        save_param_from_base64_encoded_string(k, base64.b64encode(then).decode())
++      else:
++        with open(path + ".tmp", "wb") as f:
++          f.write(then)
++          f.flush()
++          os.fsync(f.fileno())
++        os.replace(path + ".tmp", path)
++      changed.append(k)
++    except Exception:  # a setting this version no longer has, or that is now of another kind
++      refused.append(k)
++  return changed, refused
++
++
++def main():
++  from openpilot.common.params import Params
++  params, what = Params(), sys.argv[1] if len(sys.argv) > 1 else "make"
++  if what == "make":
++    json.dump(make(params), sys.stdout, sort_keys=True)
++  elif what == "compare":
++    words = [[k, *(None if v is None else v.decode(errors="replace") for v in pair)] for k, *pair in differences(json.load(sys.stdin), params)]
++    json.dump(words, sys.stdout)
++  elif what == "apply":
++    json.dump(apply(json.load(sys.stdin), params), sys.stdout)
++
++
++if __name__ == "__main__":
++  main()
 diff --git a/openpilot/sunnypilot/selfdrive/ui/trip_charge.py b/openpilot/sunnypilot/selfdrive/ui/trip_charge.py
 new file mode 100644
-index 0000000..bc70b7d
+index 0000000..6a7eae5
 --- /dev/null
 +++ b/openpilot/sunnypilot/selfdrive/ui/trip_charge.py
 @@ -0,0 +1,187 @@
@@ -7679,8 +8209,8 @@ index 0000000..bc70b7d
 +      ended = self.finish() if self.now is not None and t - self.now.data["end"] > SAME_CHARGE else False
 +      self.now = self.now or Charge()
 +      self.now.add(t, m)
-+      self.active, self.misses = True, 0
-+      if self.clock() - self.saved >= 60:
++      was, self.active, self.misses = self.active, True, 0
++      if self.clock() - self.saved >= 60 or not was:
 +        self.keep()
 +      return ended
 +    if self.now is None:
@@ -7693,7 +8223,7 @@ index 0000000..bc70b7d
 +
 +  def keep(self):
 +    self.saved = self.clock()
-+    self.save(self.open_path, self.now.data)
++    self.save(self.open_path, self.now.data | {"active": self.active})  # the home screen reads it, too
 +
 +  def finish(self):
 +    """It is over: also when the car goes on. True when it was worth keeping."""
@@ -7991,10 +8521,10 @@ index 0000000..fcb5dc9
 +  main()
 diff --git a/openpilot/sunnypilot/selfdrive/ui/trip_maker.py b/openpilot/sunnypilot/selfdrive/ui/trip_maker.py
 new file mode 100644
-index 0000000..6089403
+index 0000000..dc6951b
 --- /dev/null
 +++ b/openpilot/sunnypilot/selfdrive/ui/trip_maker.py
-@@ -0,0 +1,439 @@
+@@ -0,0 +1,462 @@
 +"""
 +Copyright (c) 2021-, sunnypilot, and a number of other contributors.
 +
@@ -8017,7 +8547,7 @@ index 0000000..6089403
 +except ImportError:  # on a computer, next to this file
 +  import trip_signals
 +
-+VERSION = 4                 # one higher when the pages change, so all of them are made again
++VERSION = 5                 # one higher when the pages change, so all of them are made again
 +MILE = 1609.344
 +NEW_TRIP = 2 * 3600         # a longer break than this starts a new trip
 +RECENT = 200                # miles. What the car used over about the last this many tells how far it gets now
@@ -8029,13 +8559,14 @@ index 0000000..6089403
 +HOLD = ("soc", "soc_bms", "soc_fine", "bat_lo", "bat_hi", "coolant_1", "coolant_2", "out", "cabin", "odo", *TIRES,
 +        "gear", "steer", "full", "set", "limit", "volt")
 +PAGE = ("t", "v", "kw", "volt", "amp", "soc", "soc_bms", "bat_lo", "bat_hi", "out", "cabin", "lat", "lon", "alt", "steer", "full", "accel", "angle", "ahead",
-+        "set", "limit", "kw_max", "kw_min", *TIRES, "coolant_1", "coolant_2", *trip_signals.NAMES)
++        "set", "limit", "kw_max", "kw_min", *TIRES, "coolant_1", "coolant_2", "hand", *trip_signals.NAMES)
 +NOW = ("soc", "soc_bms", "volt", "bat_lo", "bat_hi", "out", "cabin", "odo", *TIRES, "gear", "range", "to_80", "v12", "cell_lo", "cell_hi")
 +RAW_STEP = 60               # seconds between the raw messages shown
 +REST_MOST = 150             # voltages kept for each percent of a drive
 +WARMER = 8                  # degrees that the loop is warmer than the battery when it heats it
 +RESTING = 13.2              # volts. Above this the 12 volt battery was being charged already when the recording began
 +COLD_TIRES = 3 * 3600       # tires say most after standing this long
++FLAT, LOW_TIRE = 12.0, 26    # volts while driving, when it should be charged, and psi. Worth telling at once
 +NORMAL = {"v12": 8, "tires": 5, "cells": 5}  # this many before it knows what is normal for this car
 +LIVE_STEP = 10              # seconds between the points of the drive you are on
 +
@@ -8058,12 +8589,21 @@ index 0000000..6089403
 +      r.update({k: x for k, x in found.items() if r.get(k) is None})
 +
 +
++def by_gps(minutes):
++  return any(m["clock"] for m in minutes)
++
++
++def clock_of(minutes):
++  """By GPS. A drive without a fix goes by the 3X's own clock, which can only be behind: the latest is the best one."""
++  clocks, own = [m["clock"] for m in minutes if m["clock"]], [m["own"] for m in minutes if (m.get("own") or 0) > 1.6e9]
++  return statistics.median(clocks) if clocks else max(own, default=None)
++
++
 +def rows_of(minutes, raw_minutes=None):
 +  """One dict per second, with the real time. A second cut in two by the end of a recording file is counted once."""
-+  clocks = [m["clock"] for m in minutes if m["clock"]]
-+  if not clocks:
++  clock, seconds = clock_of(minutes), {}
++  if clock is None:
 +    return []
-+  clock, seconds = statistics.median(clocks), {}
 +  for m in minutes:
 +    for values in m["rows"]:
 +      r = dict(zip(m["cols"], values, strict=True))
@@ -8212,6 +8752,18 @@ index 0000000..6089403
 +  return round(1000 * sum(apart) / len(apart)) if len(apart) >= 6 else None
 +
 +
++def alarm(minute):
++  """What cannot wait for the end of the drive, out of its newest minute."""
++  rows, found = [dict(zip(minute["cols"], r, strict=True)) for r in minute["rows"]], []
++  volts = [r["v12"] for r in rows if (r["v"] or 0) > .5 and r.get("v12") is not None]
++  if len(volts) >= 3 and statistics.median(volts) < FLAT:
++    found.append("v12-now")
++  tires = next(([r[k] for k in TIRES] for r in reversed(rows) if all(r.get(k) for k in TIRES)), None)
++  if tires and min(tires) < LOW_TIRE:
++    found.append("tires-now")
++  return found
++
++
 +def health_of(rows, whole):
 +  """How the 12 volt battery and the tires did on one drive. whole: it has the moment the car was turned on."""
 +  early = [r["v12"] for r in rows[:10] if r.get("v12") is not None] if whole else []
@@ -8238,7 +8790,7 @@ index 0000000..6089403
 +  def lost(x, old):  # one tire against the other three, as they all change with the weather
 +    def against(v, i): return v[i] - (sum(v) - v[i]) / 3
 +    return any(against(x, i) < statistics.median(against(v, i) for v in old) - 2.5 for i in range(4))
-+  return {"v12": judge("v12", starts, lambda x, old: x < statistics.median(old) - .6, len(charging) == 2 and max(charging) < 12.0),
++  return {"v12": judge("v12", starts, lambda x, old: x < statistics.median(old) - .6, len(charging) == 2 and max(charging) < FLAT),
 +          "tires": judge("tires", cold, lost, latest is not None and min(latest) < 28),
 +          "cells": judge("cells", apart, lambda x, old: x > statistics.median(old) + 30, len(apart) > 1 and min(apart[-2:]) > 80)}
 +
@@ -8249,6 +8801,7 @@ index 0000000..6089403
 +  if not rows:
 +    return None
 +  drives, charges, beginning = [], [], True
++  model = next((m["model"] for m in minutes if m.get("model") is not None), None)  # None: read before this was kept
 +  for charging, part in split_charges(rows):
 +    if charging:
 +      s = sums(part)
@@ -8258,7 +8811,7 @@ index 0000000..6089403
 +    elif sum(r["v"] or 0 for r in part) > SHORTEST:
 +      idle = [r["kw"] for r in part if r["gear"] == "p" and r["kw"] is not None and r["kw"] > CHARGE_KW]
 +      drives.append({"sums": sums(part), "cut": beginning and minutes[0]["n"] > 0, "amp": sum(r["amp"] or 0 for r in part) / 3600,
-+                     "idle": [sum(idle), len(idle)],
++                     "idle": [sum(idle), len(idle)], "model": model,
 +                     "temp": mean((r["bat_lo"] + r["bat_hi"]) / 2 for r in part if r["bat_lo"] is not None),
 +                     "ohms": resistance(part), "speed": steady(part), "rest": at_rest(part), "cells": spread(part),
 +                     "health": health_of(part, beginning and minutes[0]["n"] == 0 and not needs_raw(minutes[:1]))})
@@ -8354,7 +8907,7 @@ index 0000000..6089403
 +    if not groups or d["start"] - groups[-1][-1]["end"] > NEW_TRIP:
 +      groups.append([])
 +    groups[-1].append(d)
-+  trips, shown = [], ("cut", *describe(drives[0]["sums"])) if drives else ()
++  trips, shown = [], ("cut", "model", *describe(drives[0]["sums"])) if drives else ()
 +  for group in groups:
 +    whole = describe(add([d["sums"] for d in group]))
 +    name = datetime.fromtimestamp(whole["start"], UTC).astimezone(zone).strftime("%Y-%m-%d-%H%M")
@@ -8402,7 +8955,7 @@ index 0000000..6089403
 +      rows.append(r)
 +      drive_of.append(i)
 +  columns = {k: [r.get(k) for r in rows] for k in PAGE}
-+  return {k: v for k, v in columns.items() if k not in trip_signals.NAMES or any(x is not None for x in v)} | {"drive": drive_of}
++  return {k: v for k, v in columns.items() if k not in (*trip_signals.NAMES, "hand") or any(x is not None for x in v)} | {"drive": drive_of}
 +
 +
 +def raw_page(trip, raw_minutes):
@@ -8436,10 +8989,10 @@ index 0000000..6089403
 +  return {"now": now | {"t": rows[-1]["t"], "at": place(rows, True)}, "drive": describe(sums(drive)), "line": points}
 diff --git a/openpilot/sunnypilot/selfdrive/ui/trip_reader.py b/openpilot/sunnypilot/selfdrive/ui/trip_reader.py
 new file mode 100644
-index 0000000..1bbbede
+index 0000000..ca38522
 --- /dev/null
 +++ b/openpilot/sunnypilot/selfdrive/ui/trip_reader.py
-@@ -0,0 +1,111 @@
+@@ -0,0 +1,127 @@
 +"""
 +Copyright (c) 2021-, sunnypilot, and a number of other contributors.
 +
@@ -8447,8 +9000,10 @@ index 0000000..1bbbede
 +See the LICENSE.md file in the root directory for more details.
 +
 +Reads one recorded minute of a drive: one row per second of every known signal of a Hyundai Ioniq 5, and every 10 seconds
-+the last payload of each message on the car's bus. It changes nothing. Only used by trip_upload.py.
++the last payload of each message on the car's bus, and the driving model that was in use. It changes nothing. Only used by trip_upload.py.
 +"""
++import json
++
 +import zstandard
 +
 +from openpilot.cereal import log
@@ -8459,7 +9014,7 @@ index 0000000..1bbbede
 +
 +AVERAGED = ("v", "kw", "volt", "amp", "accel", "angle", "ahead")
 +LATEST = ("soc", "soc_bms", "soc_fine", "bat_lo", "bat_hi", "coolant_1", "coolant_2", "out", "cabin", "odo", "tp1", "tp2", "tp3", "tp4", "lat", "lon", "alt",
-+          "gear", "steer", "full", "gas", "brake", "blink", "set", "limit", "alert")
++          "gear", "steer", "full", "gas", "brake", "blink", "set", "limit", "alert", "hand")
 +COLS = ("t", *AVERAGED, "kw_max", "kw_min", *LATEST, *trip_signals.NAMES)
 +
 +
@@ -8467,11 +9022,20 @@ index 0000000..1bbbede
 +def u16(b, i): return int.from_bytes(b[i:i + 2], "little")
 +
 +
++def model_of(params):
++  """The name of the driving model that was picked. Empty: none, so the one sunnypilot comes with."""
++  try:
++    return str(json.loads(params["ModelManager_ActiveBundle"])["displayName"])[:80]
++  except (KeyError, TypeError, ValueError):
++    return ""
++
++
 +def minute(path):
++  """(the time of day at 0 of its clock, one row per second, the raw messages, {the driving model, and the time by the 3X's own clock})"""
 +  with open(path, "rb") as f:
 +    unpacked = zstandard.ZstdDecompressor().stream_reader(f)
 +    data = b"".join(iter(lambda: unpacked.read(PIECE), b""))
-+  rows, raw, volts, clock = {}, {}, None, None
++  rows, raw, volts, clock, own, model = {}, {}, None, None, None, ""
 +
 +  def row(t):
 +    return rows.setdefault(int(t), {k: [] for k in (*AVERAGED, *trip_signals.MEANS)})
@@ -8524,8 +9088,13 @@ index 0000000..1bbbede
 +      r["accel"].append(s.aEgo)
 +      r["angle"].append(s.steeringAngleDeg)
 +      r["gear"], r["gas"], r["brake"] = str(s.gearShifter)[0], int(s.gasPressed), int(s.brakePressed)
++      r["hand"] = max(r.get("hand", 0), int(s.steeringPressed))  # you turn the wheel yourself
 +      r["blink"] = -1 if s.leftBlinker else 1 if s.rightBlinker else 0
 +      r["set"] = round(s.cruiseState.speed, 2) if s.cruiseState.enabled else 0
++    elif w == "clocks":
++      own = m.clocks.wallTimeNanos / 1e9 - m.logMonoTime / 1e9  # the last one: it may have been set meanwhile
++    elif w == "initData":
++      model = model_of({e.key: bytes(e.value) for e in m.initData.params.entries if e.key == "ModelManager_ActiveBundle"})
 +    elif w == "selfdriveState":
 +      r = row(m.logMonoTime / 1e9)
 +      r["full"], r["alert"] = int(m.selfdriveState.enabled), max(r.get("alert", 0), m.selfdriveState.alertStatus.raw)
@@ -8550,7 +9119,7 @@ index 0000000..1bbbede
 +    r = r | {k: round(sum(r[k]) / len(r[k]), 2) if r[k] else None for k in (*AVERAGED, *trip_signals.MEANS)}
 +    r |= {"t": t, "kw_max": round(max(kw), 1) if kw else None, "kw_min": round(min(kw), 1) if kw else None}
 +    out.append([r.get(k) for k in COLS])
-+  return clock, out, {t: {f"{a:x}": b.hex() for a, b in sorted(x.items())} for t, x in raw.items() if len(x) > 50}
++  return clock, out, {t: {f"{a:x}": b.hex() for a, b in sorted(x.items())} for t, x in raw.items() if len(x) > 50}, {"model": model, "own": own}
 diff --git a/openpilot/sunnypilot/selfdrive/ui/trip_settings.py b/openpilot/sunnypilot/selfdrive/ui/trip_settings.py
 new file mode 100644
 index 0000000..7da5a31
@@ -9076,10 +9645,10 @@ index 0000000..f6bf304
 +      self._enabled = False
 diff --git a/openpilot/sunnypilot/selfdrive/ui/trip_upload.py b/openpilot/sunnypilot/selfdrive/ui/trip_upload.py
 new file mode 100644
-index 0000000..23f6389
+index 0000000..500958a
 --- /dev/null
 +++ b/openpilot/sunnypilot/selfdrive/ui/trip_upload.py
-@@ -0,0 +1,528 @@
+@@ -0,0 +1,665 @@
 +"""
 +Copyright (c) 2021-, sunnypilot, and a number of other contributors.
 +
@@ -9104,6 +9673,7 @@ index 0000000..23f6389
 +import json
 +import os
 +import re
++import secrets
 +import signal
 +import subprocess
 +import sys
@@ -9126,6 +9696,9 @@ index 0000000..23f6389
 +SETTLED = 15.0               # seconds a recording has not changed
 +LIVE_EVERY = 55.0            # seconds
 +TELL_EVERY, TELL_PARKED = 55.0, 600.0  # seconds between two reports of how far it is: while there is work, and without
++BACKUP_AFTER = 300.0         # seconds without another change, so a few changes make one backup
++DRIVES = "/data/x3_drives.json"
++BACKUPS = 10                 # kept on the site
 +ASK_EVERY = 20.0             # seconds between two looks for settings to change, only when parked
 +MODEL_EVERY = 60.0           # seconds, for a driving model that waits for Wi-Fi
 +GONE = 120.0                 # seconds. A recording that is still locked after this was cut off by the power
@@ -9218,15 +9791,31 @@ index 0000000..23f6389
 +    self._write(self.path(route, "signals"), [{k: v for k, v in minute.items() if k != "raw"}], "ab")  # last: this one counts
 +    self.have.setdefault(route, set()).add(minute["n"])
 +
++  def stale(self, route):
++    """{minute} that were read by an older version, which did not keep the driving model or your hand on the wheel."""
++    return set(self.digests.get(route, {}).get("old", ()))
++
++  def compact(self, route):
++    """After minutes were read again: without what they replaced."""
++    for kind in ("raw", "signals"):
++      self._mend(route, kind, {m["n"]: m for m in self.minutes(route, kind)})
++
 +  def refresh(self):
 +    """Makes the digests that are missing or old. A recording without a usable time gets an empty one."""
-+    for route, have in self.have.items():
++    newest = 0
++    for route, have in sorted(self.have.items()):  # the 3X numbers them in order
 +      d = self.digests.get(route)
-+      if d is None or d["minutes"] != len(have) or d["version"] != trip_maker.VERSION:
-+        d = trip_maker.digest(route, *self.rows(route)) or {"version": trip_maker.VERSION, "route": route, "minutes": len(have), "empty": True}
-+        d |= {"have": sorted(have), "size": os.path.getsize(self.path(route, "signals"))}
++      if d is None or d["minutes"] != len(have) or d["version"] != trip_maker.VERSION or \
++         d.get("size") != os.path.getsize(self.path(route, "signals")):
++        minutes, rows = self.rows(route)
++        d = trip_maker.digest(route, minutes, rows)
++        if d and not trip_maker.by_gps(minutes) and d["start"] < newest:  # its own clock was still behind
++          d = None
++        d = d or {"version": trip_maker.VERSION, "route": route, "minutes": len(have), "empty": True}
++        d |= {"have": sorted(have), "size": os.path.getsize(self.path(route, "signals")), "old": [m["n"] for m in minutes if "model" not in m]}
 +        save(os.path.join(self.folder, f"{route}.digest.json"), d)
 +        self.digests[route] = d
++      newest = max(newest, d.get("end", 0))
 +
 +  def usable(self):
 +    return [d for d in self.digests.values() if not d.get("empty")]
@@ -9267,7 +9856,9 @@ index 0000000..23f6389
 +    self.path = os.path.join(store.folder, "sent.json")
 +    self.sent = load(self.path, {})
 +    self.sent = {"files": self.sent.get("files", {}), "trips": self.sent.get("trips", {}), "day": self.sent.get("day"),
-+                 "count": self.sent.get("count", 0), "notes": self.sent.get("notes", 0)}
++                 "count": self.sent.get("count", 0), "notes": self.sent.get("notes", 0), "backup": self.sent.get("backup"),
++                 "stats": self.sent.get("stats")}
++    self.watch = None  # what the last index says needs a look. None until there is one
 +
 +  def left(self, name=""):
 +    day = time.strftime("%Y-%m-%d", time.gmtime())  # the site counts by this day, too
@@ -9309,6 +9900,30 @@ index 0000000..23f6389
 +    good = isinstance(ask, dict) and all(isinstance(ask.get(k), kind) for k, kind in kinds.items()) and all(isinstance(c, dict) for c in ask["changes"])
 +    return ask if good else None
 +
++  def backup(self, data, stamp):
++    """Sends it when it is not the same as the last one, and takes the oldest off the site."""
++    last, mark = self.sent["backup"] or {}, hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
++    if last.get("mark") == mark:
++      return
++    name = f"backup-{stamp}"
++    self.send(name, gzip.compress(json.dumps(data, separators=(",", ":")).encode(), 9, mtime=0))
++    names = [n for n in last.get("names", []) if n != name] + [name]
++    self.sent["backup"] = {"mark": mark, "names": names}
++    save(self.path, self.sent)
++    while len(names) > BACKUPS:
++      self.send(names[0], None, "DELETE")
++      names.pop(0)
++      save(self.path, self.sent)
++
++  def stats(self, data):
++    """The totals and bests. In a file of this install, so a 3X that starts from nothing does not replace those of before."""
++    mine, mark = self.sent["stats"] or {"id": secrets.token_hex(4)}, hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
++    if mine.get("mark") == mark:
++      return
++    self.send(f"stats-{mine['id']}", gzip.compress(json.dumps(data, separators=(",", ":")).encode(), 9, mtime=0))
++    self.sent["stats"] = mine | {"mark": mark}
++    save(self.path, self.sent)
++
 +  def note(self, name, data):
 +    self.send(name, gzip.compress(json.dumps(data, separators=(",", ":")).encode(), 9, mtime=0))
 +    save(self.path, self.sent)
@@ -9329,7 +9944,8 @@ index 0000000..23f6389
 +    app = trip_maker.combine(digests, zone, (load(OPTIONS, {}) or {}).get("birthday"), followed)
 +    if app is None:
 +      return True
-+    counts = {d["route"]: d["minutes"] for d in digests}
++    self.watch = [k for k in ("v12", "tires") if app["watch"][k]["state"] == "look"]
++    counts = {d["route"]: [d["minutes"], d["size"]] for d in digests}  # the size, as a minute can be read again
 +    for trip in app["trips"]:
 +      routes = trip_maker.routes_of(trip, digests)
 +      mark = json.dumps([trip_maker.VERSION, [[r, counts[r]] for r in routes]])
@@ -9422,8 +10038,8 @@ index 0000000..23f6389
 +  """In a process of its own, so its memory is given back and it cannot hang this one."""
 +  done = subprocess.run([sys.executable, "-m", "openpilot.sunnypilot.selfdrive.ui.trip_upload", "--read", path],
 +                        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=READ_TIMEOUT, check=True)
-+  clock, rows, raw = json.loads(done.stdout)
-+  return clock, rows, raw
++  clock, rows, raw, more = json.loads(done.stdout)
++  return clock, rows, raw, more
 +
 +
 +def wall_time():
@@ -9436,6 +10052,47 @@ index 0000000..23f6389
 +  done = subprocess.run([sys.executable, "-m", "openpilot.sunnypilot.selfdrive.ui.trip_settings"], input=json.dumps(task).encode(),
 +                        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=60, check=True)
 +  return json.loads(done.stdout)
++
++
++def make_backup():
++  done = subprocess.run([sys.executable, "-m", "openpilot.sunnypilot.selfdrive.ui.trip_backup"], stdin=subprocess.DEVNULL,
++                        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=60, check=True)
++  return json.loads(done.stdout)
++
++
++def switches(path=OPTIONS):
++  """Changes when one of PixelPilot's own switches does."""
++  try:
++    return os.stat(path).st_mtime_ns
++  except OSError:
++    return None
++
++
++class Backups:
++  """Sends a copy of the settings some minutes after you changed any."""
++  def __init__(self, uploader, clock, run=make_backup, signature=lambda: (trip_settings.signature(), switches()), drives=DRIVES):
++    self.drives = drives
++    self.uploader, self.clock, self.run, self.signature = uploader, clock, run, signature
++    self.seen, self.since, self.done = None, clock(), None
++
++  def step(self, newest_known=0):
++    drives = load(self.drives, None)
++    if isinstance(drives, dict) and drives.get("log"):
++      self.uploader.stats(drives)
++    now = self.signature()
++    if now != self.seen:
++      self.seen, self.since = now, self.clock()
++    t = wall_time()
++    if self.seen == self.done or self.clock() - self.since < BACKUP_AFTER or t < max(newest_known, 1.6e9):  # the clock starts months behind
++      return True
++    try:
++      data = self.run()
++    except (OSError, subprocess.SubprocessError, ValueError):  # not worth holding up the rest. Again after the next change
++      self.done = self.seen
++      return True
++    self.uploader.backup(data, datetime.fromtimestamp(t, UTC).strftime("%Y-%m-%d-%H%M"))
++    self.done = self.seen
++    return True
 +
 +
 +class Remote:
@@ -9468,13 +10125,16 @@ index 0000000..23f6389
 +
 +
 +class Worker:
-+  def __init__(self, uploader, root=RECORDINGS, reader=read, is_parked=parked, clock=time.monotonic, remote=None, charging=None):
++  def __init__(self, uploader, root=RECORDINGS, reader=read, is_parked=parked, clock=time.monotonic, remote=None, charging=None, backups=None):
 +    self.uploader, self.store, self.root, self.reader, self.is_parked, self.clock = uploader, uploader.store, root, reader, is_parked, clock
 +    self.failed, self.synced, self.live_at, self.wait, self.not_before, self.trouble = {}, False, float("-inf"), 0.0, float("-inf"), None
 +    self.told, self.told_at = None, float("-inf")
 +    self.remote = remote or Remote(uploader, clock)
 +    self.charging = charging or trip_charge.Charging(self.store.folder, load, save, clock, wall_time)
 +    self.charge_told, self.charge_at = None, float("-inf")
++    self.backups = backups or Backups(uploader, clock)
++    self.low, self.alarms, self.on_road = set(), set(), False
++    self.again = None  # the recordings to read again, [(route, minute, file)]. None: not looked yet
 +
 +  def held_up(self, is_parked):
 +    if hottest() > (HOT_PARKED if is_parked else HOT_DRIVING):
@@ -9487,13 +10147,19 @@ index 0000000..23f6389
 +      return
 +    left = coming(self.root, self.store.have, wall_time()) - sum(n >= TRIES for path, n in self.failed.items() if os.path.exists(path)) if is_parked else 0
 +    done = is_parked and self.synced and left <= 0
-+    kind, since = (is_parked, done), self.clock() - self.told_at
++    look = self.look(is_parked, done)
++    kind, since = (is_parked, done, look), self.clock() - self.told_at
 +    if kind == self.told and not late and since < (TELL_EVERY if is_parked and not done else TELL_PARKED if is_parked else float("inf")):
 +      return
-+    report = {"driving": not is_parked, "done": done, "left": max(0, left)}
-+
++    report = {"driving": not is_parked, "done": done, "left": max(0, left)} | ({"look": list(look)} if look is not None else {})
 +    if self.online(lambda: self.note("state", report)):
 +      self.told, self.told_at = kind, self.clock()
++
++  def look(self, is_parked, done):
++    """What the site may send you an alert about. None when that is not known: just parked, or just started."""
++    if (self.uploader.watch is None and not self.alarms) or (is_parked and not done):
++      return None
++    return tuple(sorted({*(self.uploader.watch or ()), *self.alarms}))
 +
 +  def note(self, name, data):
 +    try:
@@ -9520,14 +10186,52 @@ index 0000000..23f6389
 +    """Does one piece of work. False when there is nothing to do now."""
 +    is_parked = self.is_parked()
 +    self.charge(is_parked)
++    if not is_parked and not self.on_road:  # a new drive
++      self.low, self.alarms = set(), set()
++    self.on_road = not is_parked
 +    if not is_parked and not self.uploader.s.get("driving"):
 +      return False
 +    if is_parked and self.clock() >= self.not_before:
 +      self.online(self.remote.step)
++      if self.synced and self.clock() >= self.not_before:
++        self.online(self.backup)
 +    busy = self.work(is_parked)
 +    if is_parked == self.is_parked() and (self.synced or self.told is not None or busy or self.trouble == "hot" or not is_parked):
 +      self.tell(is_parked)
 +    return busy
++
++  def backup(self):
++    try:
++      return self.backups.step(max((d["end"] for d in self.store.usable()), default=0))
++    except urllib.error.HTTPError as e:
++      if e.code != 404:  # an older site
++        raise
++      self.backups.done = self.backups.seen
++      return True
++
++  def read_again(self):
++    """One minute that an older version read, if its recording is still there. True when there was one."""
++    if self.again is None:
++      there = finished(self.root, {}, wall_time()) if any(d.get("old") for d in self.store.digests.values()) else []
++      self.again = [x for x in there if x[1] in self.store.stale(x[0])]
++    if not self.again:
++      return False
++    route, n, path = self.again.pop(0)
++    try:
++      self.keep(route, n, path)
++    except Exception:  # deleted just now, or damaged. What was there stays
++      pass
++    if not any(r == route for r, _, _ in self.again):
++      self.store.compact(route)
++      self.synced = False
++    return True
++
++  def keep(self, route, n, path):
++    clock, rows, raw, more = self.reader(path)
++    from openpilot.sunnypilot.selfdrive.ui.trip_reader import COLS
++    made = {"route": route, "n": n, "clock": clock, **more, "cols": COLS, "rows": rows, "raw": raw}
++    self.store.add(made)
++    return made
 +
 +  def work(self, is_parked):
 +    held_up = self.held_up(is_parked)
@@ -9538,9 +10242,11 @@ index 0000000..23f6389
 +    if todo:
 +      route, n, path = todo[0] if is_parked else max(todo)  # on the road the newest first, for the live view
 +      try:
-+        clock, rows, raw = self.reader(path)
-+        from openpilot.sunnypilot.selfdrive.ui.trip_reader import COLS
-+        self.store.add({"route": route, "n": n, "clock": clock, "cols": COLS, "rows": rows, "raw": raw})
++        made = self.keep(route, n, path)
++        if not is_parked:  # twice in a row, so one odd minute is not enough
++          low = set(trip_maker.alarm(made))
++          self.alarms |= low & self.low
++          self.low = low
 +        self.synced = False
 +      except Exception as e:
 +        self.failed[path] = self.failed.get(path, 0) + 1
@@ -9553,7 +10259,7 @@ index 0000000..23f6389
 +    if is_parked and not self.synced and self.clock() >= self.not_before:
 +      self.synced = bool(self.online(lambda: self.uploader.everything(self.is_parked, self.charging.done)))
 +      return self.synced
-+    return False
++    return is_parked and self.synced and self.read_again()
 +
 +  def online(self, work):
 +    try:
@@ -9610,10 +10316,10 @@ index 0000000..23f6389
 +  main()
 diff --git a/openpilot/sunnypilot/selfdrive/ui/update_notes.py b/openpilot/sunnypilot/selfdrive/ui/update_notes.py
 new file mode 100644
-index 0000000..07a3902
+index 0000000..164467e
 --- /dev/null
 +++ b/openpilot/sunnypilot/selfdrive/ui/update_notes.py
-@@ -0,0 +1,107 @@
+@@ -0,0 +1,110 @@
 +"""
 +Copyright (c) 2021-, sunnypilot, and a number of other contributors.
 +
@@ -9635,6 +10341,9 @@ index 0000000..07a3902
 +from openpilot.common.swaglog import cloudlog
 +
 +NOTES = (
++  (17, ("The home screen shows a charge: how full, how fast and how long", "Your own site keeps backups of your settings and your totals",
++        "Your own site can alert your phone about the 12 volt battery and the tires", "A drive without GPS is no longer left out there",
++        "All of this only if you set up a site")),
 +  (16, ("July 4th gets flags along the road, the Statue of Liberty and fireworks like stars",)),
 +  (15, ("Your own site follows a charge while the car is parked, also at home",)),
 +  (14, ("On your own site, being parked for 2 hours starts a new trip. It was 6",)),
@@ -9834,10 +10543,10 @@ index 0000000..ec6e14d
 +    rl.rl_pop_matrix()
 diff --git a/openpilot/system/ui/sunnypilot/widgets/pixel_scene.py b/openpilot/system/ui/sunnypilot/widgets/pixel_scene.py
 new file mode 100644
-index 0000000..644b216
+index 0000000..80a0ca2
 --- /dev/null
 +++ b/openpilot/system/ui/sunnypilot/widgets/pixel_scene.py
-@@ -0,0 +1,653 @@
+@@ -0,0 +1,680 @@
 +"""
 +Copyright (c) 2021-, sunnypilot, and a number of other contributors.
 +
@@ -9984,6 +10693,7 @@ index 0000000..644b216
 +        ".....gsgggsttt.", ".....gsggsgttt.", ".....gsggsgtts.", ".....gsgsggts..", "....ggsgsggs...", "....gsggsggs...",
 +        "....gsgsggsg...", "....gsgsggsg...", "...ggsgsgggsg..", "...gsggsggsgg..", "...gsggsggsgg..", "...gsgsgggsgg..",
 +        "..sssssssssssss")
++PLUG = (92, 224, 150)  # what is lit when it charges
 +FLAG_RED, FLAG_WHITE, FLAG_BLUE = (206, 44, 58), (244, 244, 250), (42, 60, 138)
 +
 +
@@ -10320,6 +11030,28 @@ index 0000000..644b216
 +    down = y + stripe + np.round(0.8 * np.sin(along * 0.7 - t * 4 + number * 2) * along / 9)
 +    self._dots(np.broadcast_to(x + 1 + along, (count, 6, 9)).ravel(), down.ravel(), tint.reshape(-1, 3))
 +
++  def _draw_charger(self, sky: Sky) -> None:
++    """Behind the car: a charging post with a lit screen."""
++    x, ground, dark = self.car_x - 9, self.road + 1, 0.45 * sky.dark
++    self._light(x + 3, ground - 21, 12, PLUG, 0.30 + 0.25 * sky.dark)
++    self._box(x - 1, ground - 2, 9, 2, mix((96, 102, 116), sky.near, dark))
++    self._box(x, ground - 26, 7, 24, mix((226, 230, 236), sky.near, dark))
++    self._box(x + 5, ground - 26, 2, 24, mix((168, 174, 186), sky.near, dark))
++    self._box(x + 1, ground - 24, 4, 5, (24, 30, 40))
++    for i in range(3):
++      self._box(x + 1 + i, ground - 20 - i, 1, 1 + i, PLUG)
++
++  def _draw_cable(self, sky: Sky) -> None:
++    """In front of the car: from the post to the port above its rear wheel."""
++    x0, y0, x1, y1 = self.car_x - 3, self.road - 12, self.car_x + 8, self.road - 4
++    tint = mix(PLUG, sky.near, 0.25)
++    for i in range(31):
++      u = i / 30
++      self._box(x0 + (x1 - x0) * u, y0 + (y1 - y0) * u + 9 * 4 * u * (1 - u) / 2 + 2 * u * (1 - u), 1, 2, tint)
++    self._light(x1 + 1, y1, 5, PLUG, 0.45)
++    self._box(x1, y1 - 1, 3, 3, PLUG)
++    self._box(x1 + 1, y1, 1, 1, (255, 255, 255))
++
 +  def _draw_falling(self, t: float) -> None:
 +    x, y, phase = self._falling
 +    leaves = self.season is not WINTER
@@ -10411,7 +11143,7 @@ index 0000000..644b216
 +        self._box(x0 + 71 + i * 2, ground - 14 + k * 2, 1, 1, white)
 +
 +  def paint(self, hour: float, t: float, travel: float, car: bool = True, lamps: float = 1.0, sun_x: float = 0.72,
-+            phase: float | None = None) -> np.ndarray:
++            phase: float | None = None, charging: bool = False) -> np.ndarray:
 +    """t runs what moves by itself, travel is how far the car has come, in cells. lamps goes from off to on.
 +    phase is the one of tonight's moon, 0 to 1 from new to new. Without it there is no moon."""
 +    sky = sky_at(hour)
@@ -10441,8 +11173,12 @@ index 0000000..644b216
 +      self._draw_pumpkins(travel, t)
 +    if self.season.extra == "turkeys":
 +      self._draw_turkeys(sky, travel, t)
++    if charging:
++      self._draw_charger(sky)
 +    if car:
 +      self._draw_car(sky, travel, t, lamps)
++    if charging:
++      self._draw_cable(sky)
 +    if self.season.falling:
 +      self._draw_falling(t)
 +    if self.season.extra == "hearts":
