@@ -3634,10 +3634,10 @@ index 0000000..faa95c3
 +    self.assertEqual(birthday_of([12, 31]), (12, 31))
 diff --git a/openpilot/selfdrive/ui/sunnypilot/tests/test_pixel_scene.py b/openpilot/selfdrive/ui/sunnypilot/tests/test_pixel_scene.py
 new file mode 100644
-index 0000000..9a26ff8
+index 0000000..9079cc9
 --- /dev/null
 +++ b/openpilot/selfdrive/ui/sunnypilot/tests/test_pixel_scene.py
-@@ -0,0 +1,118 @@
+@@ -0,0 +1,128 @@
 +"""
 +Copyright (c) 2021-, sunnypilot, and a number of other contributors.
 +
@@ -3731,8 +3731,18 @@ index 0000000..9a26ff8
 +    self.assertLess(night * 2, scene.paint(12, 0, 0).mean())
 +
 +  def test_sprites_are_even(self):
-+    for cells in (p.HEART, p.SMALL_HEART, p.BALLOON, p.TURKEY):
++    for cells in (p.HEART, p.SMALL_HEART, p.BALLOON, p.TURKEY, p.LADY):
 +      self.assertEqual(len({len(line) for line in cells}), 1, cells)
++
++  def test_july_4th_has_flags(self):
++    """Along the whole road, in red, white and blue, also after a long drive."""
++    for size, horizon, car_at in (((2160, 1080), 0.72, 0.5), ((1860, 1080), 0.545, 0.78), ((824, 960), 0.88, 0.5)):
++      scene = p.PixelScene(*size, p.FOURTH, horizon, car_at)
++      for travel in (0, 5000):
++        row = scene.paint(22, 3.0, travel, car=False)[scene.road - 14:scene.road - 4]
++        for part in np.array_split(row, scene.w // 50, axis=1):
++          for tint in (p.FLAG_RED, p.FLAG_WHITE, p.FLAG_BLUE):
++            self.assertGreater((np.abs(part - np.asarray(tint)).max(axis=2) < 40).sum(), 8, (size, travel, tint))
 +
 +  def test_every_car_color_shows(self):
 +    images = {name: p.PixelScene(2160, 1080, p.SPRING, color=paint).paint(12, 0, 0).copy() for name, paint in p.CAR_COLORS.items()}
@@ -9600,10 +9610,10 @@ index 0000000..23f6389
 +  main()
 diff --git a/openpilot/sunnypilot/selfdrive/ui/update_notes.py b/openpilot/sunnypilot/selfdrive/ui/update_notes.py
 new file mode 100644
-index 0000000..bee435a
+index 0000000..07a3902
 --- /dev/null
 +++ b/openpilot/sunnypilot/selfdrive/ui/update_notes.py
-@@ -0,0 +1,106 @@
+@@ -0,0 +1,107 @@
 +"""
 +Copyright (c) 2021-, sunnypilot, and a number of other contributors.
 +
@@ -9625,6 +9635,7 @@ index 0000000..bee435a
 +from openpilot.common.swaglog import cloudlog
 +
 +NOTES = (
++  (16, ("July 4th gets flags along the road, the Statue of Liberty and fireworks like stars",)),
 +  (15, ("Your own site follows a charge while the car is parked, also at home",)),
 +  (14, ("On your own site, being parked for 2 hours starts a new trip. It was 6",)),
 +  (13, ("Uploading to your own site while you drive takes smaller bites, so it stays out of the way of the driving model",)),
@@ -9823,10 +9834,10 @@ index 0000000..ec6e14d
 +    rl.rl_pop_matrix()
 diff --git a/openpilot/system/ui/sunnypilot/widgets/pixel_scene.py b/openpilot/system/ui/sunnypilot/widgets/pixel_scene.py
 new file mode 100644
-index 0000000..8871bce
+index 0000000..644b216
 --- /dev/null
 +++ b/openpilot/system/ui/sunnypilot/widgets/pixel_scene.py
-@@ -0,0 +1,614 @@
+@@ -0,0 +1,653 @@
 +"""
 +Copyright (c) 2021-, sunnypilot, and a number of other contributors.
 +
@@ -9921,7 +9932,7 @@ index 0000000..8871bce
 +FALL = Season("fall", "round", ((250, 164, 62), (204, 84, 46)), (150, 112, 62), ((250, 164, 62), (214, 84, 46), (240, 204, 90)))
 +HALLOWEEN = Season("halloween", "bare", ((60, 44, 70), (40, 30, 52)), (40, 34, 46), hours=(20.6, 20.6), extra="spooky")
 +NEW_YEAR = Season("new year", "city", ((255, 214, 120), (30, 34, 70)), (34, 38, 62), hours=(22, 22), extra="fireworks", words="Happy New Year")
-+FOURTH = Season("fourth of july", "round", GREEN, (40, 62, 52), hours=(22, 22), extra="fireworks", words="Happy 4th of July")
++FOURTH = Season("fourth of july", "round", GREEN, (40, 62, 52), hours=(22, 22), extra="liberty", words="Happy 4th of July")
 +VALENTINE = Season("valentines day", "heart", ((255, 132, 160), (214, 62, 100)), (126, 140, 112), hours=(17.4, 18.9), extra="hearts",
 +                   words="Happy Valentine's Day")
 +ST_PATRICK = Season("st patricks day", "round", ((112, 206, 104), (46, 140, 78)), (74, 170, 86), ((96, 200, 104), (52, 160, 84), (240, 204, 90)),
@@ -9967,6 +9978,13 @@ index 0000000..8871bce
 +BALLOON = ("..###..", ".#oo##.", "#oo####", "#o#####", "#######", ".#####.", "..###..", "...#...")
 +TURKEY = ("...r.o.r......", ".r.oro.or.....", ".orrorrro..hh.", "rorbbbbro..hey", ".rbbbbbbb..hw.", ".obbbbbbbbbh..", "..bbbbbbbbb...", "...bbbbbb.....",
 +          "....y..y......", "....yy.yy.....")
++
++LADY = ("..y............", ".yoy...........", "..y..g..g..g...", ".sss..g.g.g....", "..g...ggggg....", "..gs...gsg.....",
++        "..ggs..ggg.....", "...gs..sgs.....", "...ggsggggg....", "....ggggsggg...", ".....gggsgggs..", ".....ggsggggtt.",
++        ".....gsgggsttt.", ".....gsggsgttt.", ".....gsggsgtts.", ".....gsgsggts..", "....ggsgsggs...", "....gsggsggs...",
++        "....gsgsggsg...", "....gsgsggsg...", "...ggsgsgggsg..", "...gsggsggsgg..", "...gsggsggsgg..", "...gsgsgggsgg..",
++        "..sssssssssssss")
++FLAG_RED, FLAG_WHITE, FLAG_BLUE = (206, 44, 58), (244, 244, 250), (42, 60, 138)
 +
 +
 +@dataclass(frozen=True)
@@ -10176,7 +10194,8 @@ index 0000000..8871bce
 +    first = math.floor(travel * speed / space) - 1
 +    for number in range(first, first + self.w // space + 4):
 +      jitter = 0 if space == 17 else (number * 37) % 19
-+      self._tree(round(number * space + jitter - travel * speed), sky, 0.8 + 0.12 * (number * 5 % 4), number % 97, t)
++      size = (0.8 + 0.12 * (number * 5 % 4)) * (0.55 if self.season.extra == "liberty" else 1)  # low, so they do not hide what is behind them
++      self._tree(round(number * space + jitter - travel * speed), sky, size, number % 97, t)
 +
 +  def _draw_road(self, sky: Sky, travel: float) -> None:
 +    ground = mix(self.season.ground or sky.ground, sky.ground, 0.25 + 0.6 * sky.dark)
@@ -10267,12 +10286,39 @@ index 0000000..8871bce
 +        continue
 +      age = (life - 0.25) / 0.75
 +      reach = 25 * (1 - (1 - age) ** 3)
-+      angle = np.arange(20) * 2 * math.pi / 20
++      angle = np.arange(20) * 2 * math.pi / 20 - math.pi / 2
++      if red_white_blue and (burst + number) % 2 == 0:  # a star with five points
++        reach = reach * 1.25 * np.tile((1.0, 0.62, 0.42, 0.62), 5)
 +      for ring, share in ((1.0, 1.0), (0.92, 0.8), (0.84, 0.6), (0.76, 0.4), (0.5, 0.9), (0.43, 0.5)):  # each spark pulls a tail
 +        self._dots(x + np.cos(angle) * reach * ring, y + np.sin(angle) * reach * ring + 7 * age ** 2, mix(tint, (255, 255, 255), 0.5 * (1 - age)),
 +                   share * min(1.0, 1.7 * (1 - age)))
 +      if age < 0.25:
 +        self._light(x, y, 22, tint, 0.35 * (1 - age / 0.25))
++
++  def _draw_lady(self, sky: Sky) -> None:
++    """The Statue of Liberty, far away, with a light in her torch."""
++    x, ground, night = round(self.w * 0.93) - 9, self.road, 0.18 * sky.dark
++    stone, light = mix((168, 152, 136), sky.near, 0.3 + night), mix((206, 190, 168), sky.near, 0.2 + night)
++    for dx, up, w, h, tint in ((-2, 4, 19, 4, stone), (1, 13, 13, 9, stone), (1, 13, 3, 9, light), (0, 15, 15, 2, light)):
++      self._box(x + dx, ground - up, w, h, tint)
++    tints = {k: mix(v, sky.near, night) for k, v in {"g": (134, 206, 180), "s": (80, 146, 136), "t": (176, 226, 204)}.items()}
++    top = ground - 15 - len(LADY)
++    self._light(x + 2, top + 1, 13, (255, 206, 110), 0.55)
++    self._sprite(LADY, tints | {"y": (255, 206, 96), "o": (255, 250, 220)}, x, top)
++
++  def _draw_flags(self, sky: Sky, travel: float, t: float) -> None:
++    count, y = self.w // 23 + 2, self.road - 12
++    number = np.arange(count)[:, None, None]
++    x = np.round((number * 23 - travel * 0.7) % (count * 23)) - 12
++    pole, stripe, along = mix((214, 196, 160), sky.near, 0.3 * sky.dark), np.arange(6)[None, :, None], np.arange(9)[None, None, :]
++    for left in x.ravel():
++      self._box(left, y, 1, 14, pole)
++    tint = np.where((stripe % 2 == 0)[..., None], FLAG_RED, FLAG_WHITE) + np.zeros((1, 6, 9, 3))
++    tint[:, :3, :4] = FLAG_BLUE
++    tint[:, 1, (1, 3)] = FLAG_WHITE
++    tint = np.broadcast_to(tint + (np.asarray((16, 20, 48)) - tint) * 0.14 * sky.dark, (count, 6, 9, 3))
++    down = y + stripe + np.round(0.8 * np.sin(along * 0.7 - t * 4 + number * 2) * along / 9)
++    self._dots(np.broadcast_to(x + 1 + along, (count, 6, 9)).ravel(), down.ravel(), tint.reshape(-1, 3))
 +
 +  def _draw_falling(self, t: float) -> None:
 +    x, y, phase = self._falling
@@ -10375,7 +10421,7 @@ index 0000000..8871bce
 +      self._draw_moon(sky, phase)
 +    if self.season.extra == "rainbow":
 +      self._draw_rainbow()
-+    if self.season.extra == "fireworks":
++    if self.season.extra in ("fireworks", "liberty"):
 +      self._draw_fireworks(t)
 +    if self.season.extra == "sea":
 +      self._draw_sea(sky, t, sun_x)
@@ -10385,8 +10431,12 @@ index 0000000..8871bce
 +      self._draw_balloons(t)
 +    if self.season.extra == "spooky":
 +      self._draw_bats(t)
++    if self.season.extra == "liberty":
++      self._draw_lady(sky)
 +    self._draw_trees(sky, travel, t)
 +    self._draw_road(sky, travel)
++    if self.season.extra == "liberty":
++      self._draw_flags(sky, travel, t)
 +    if self.season.extra == "spooky":
 +      self._draw_pumpkins(travel, t)
 +    if self.season.extra == "turkeys":
