@@ -4742,10 +4742,10 @@ index 0000000..51b9dde
 +    self.assertTrue(all(i["can"] is None for i in report["items"]))
 diff --git a/openpilot/selfdrive/ui/sunnypilot/tests/test_trip_upload.py b/openpilot/selfdrive/ui/sunnypilot/tests/test_trip_upload.py
 new file mode 100644
-index 0000000..bf9d2ab
+index 0000000..c6f974b
 --- /dev/null
 +++ b/openpilot/selfdrive/ui/sunnypilot/tests/test_trip_upload.py
-@@ -0,0 +1,645 @@
+@@ -0,0 +1,661 @@
 +"""
 +Copyright (c) 2021-, sunnypilot, and a number of other contributors.
 +
@@ -5197,6 +5197,22 @@ index 0000000..bf9d2ab
 +    page = trip_maker.page(trip, [trip_maker.rows_of(a), trip_maker.rows_of(b)])
 +    self.assertEqual((len(page["t"]), page["drive"][0], page["drive"][-1]), (240, 0, 1))
 +    self.assertEqual(len(trip_maker.raw_page(trip, a + b)), 4)
++
++  def test_two_hours_parked_starts_a_new_trip(self):
++    first = trip_maker.digest(ROUTE, a := [made(ROUTE, 0)], trip_maker.rows_of(a))
++    for minutes, trips in ((119, 1), (122, 2)):
++      b = [made(LATER, 0, NOON + minutes * 60)]
++      app = trip_maker.combine([first, trip_maker.digest(LATER, b, trip_maker.rows_of(b))])
++      assert len(app["trips"]) == trips, minutes
++
++  def test_how_far_it_gets_comes_from_the_last_miles(self):
++    days = [(50, 1.0), (150, 3.0), (60, 4.0)]  # miles and miles per kWh, the newest last
++    digests = []
++    for i, (miles, per) in enumerate(days):
++      d = trip_maker.digest(ROUTE, a := [made(ROUTE, 0, NOON + i * 86400)], trip_maker.rows_of(a))
++      d["drives"][0]["sums"] |= {"meters": miles * trip_maker.MILE, "used": miles / per, "regen": 0}
++      digests.append(d)
++    self.assertAlmostEqual(trip_maker.combine(digests)["now"]["recent"], 210 / (150 / 3 + 60 / 4), places=2)
 +
 +  def test_sums_add_up_to_the_same_as_the_whole(self):
 +    rows = trip_maker.rows_of([made(ROUTE, 0, speed=10), made(ROUTE, 1, speed=30, soc=70, kw=-20)])
@@ -7525,10 +7541,10 @@ index 0000000..43c6d4b
 +  main()
 diff --git a/openpilot/sunnypilot/selfdrive/ui/trip_maker.py b/openpilot/sunnypilot/selfdrive/ui/trip_maker.py
 new file mode 100644
-index 0000000..072dc7a
+index 0000000..0683ce2
 --- /dev/null
 +++ b/openpilot/sunnypilot/selfdrive/ui/trip_maker.py
-@@ -0,0 +1,400 @@
+@@ -0,0 +1,405 @@
 +"""
 +Copyright (c) 2021-, sunnypilot, and a number of other contributors.
 +
@@ -7553,7 +7569,8 @@ index 0000000..072dc7a
 +
 +VERSION = 4                 # one higher when the pages change, so all of them are made again
 +MILE = 1609.344
-+NEW_TRIP = 6 * 3600         # a longer break than this starts a new trip
++NEW_TRIP = 2 * 3600         # a longer break than this starts a new trip
++RECENT = 200                # miles. What the car used over about the last this many tells how far it gets now
 +CHARGE_KW, CHARGE_S = -2.0, 60
 +SAME_STOP = 12 * 3600       # a higher battery level after a break up to this long was a charge there
 +SHORTEST = 400              # meters. Less is not a drive
@@ -7872,7 +7889,11 @@ index 0000000..072dc7a
 +    if now[keys[0]] is None:
 +      older = next((d["last"] for d in reversed(digests) if d["last"].get(keys[0]) is not None), {})
 +      now |= {k: older.get(k) for k in keys}
-+  recent = [d for t in trips[-5:] for d in t["drives"]]
++  recent = []
++  for d in (d for t in reversed(trips) for d in reversed(t["drives"])):
++    recent.append(d)
++    if sum(x["miles"] for x in recent) >= RECENT:
++      break
 +  now |= {"t": latest["end"], "at": next((d["at"] for d in reversed(digests) if d["at"]), None),
 +          "kwh": round(stored(now["soc"]), 1) if now["soc"] is not None else None,
 +          "recent": round(sum(d["miles"] for d in recent) / max(sum(d["used"] for d in recent), .1), 2)}
@@ -9081,10 +9102,10 @@ index 0000000..381df2a
 +  main()
 diff --git a/openpilot/sunnypilot/selfdrive/ui/update_notes.py b/openpilot/sunnypilot/selfdrive/ui/update_notes.py
 new file mode 100644
-index 0000000..cb5f6a6
+index 0000000..a4af6f9
 --- /dev/null
 +++ b/openpilot/sunnypilot/selfdrive/ui/update_notes.py
-@@ -0,0 +1,104 @@
+@@ -0,0 +1,105 @@
 +"""
 +Copyright (c) 2021-, sunnypilot, and a number of other contributors.
 +
@@ -9106,6 +9127,7 @@ index 0000000..cb5f6a6
 +from openpilot.common.swaglog import cloudlog
 +
 +NOTES = (
++  (14, ("On your own site, being parked for 2 hours starts a new trip. It was 6",)),
 +  (13, ("Uploading to your own site while you drive takes smaller bites, so it stays out of the way of the driving model",)),
 +  (12, ("Your own site can also pick the driving model, if you allow it on the 3X",)),
 +  (11, ("Your own site can show your settings, and change them while the car is off, if you allow it on the 3X",)),
