@@ -5161,10 +5161,10 @@ index 0000000..51b9dde
 +    self.assertTrue(all(i["can"] is None for i in report["items"]))
 diff --git a/openpilot/selfdrive/ui/sunnypilot/tests/test_trip_upload.py b/openpilot/selfdrive/ui/sunnypilot/tests/test_trip_upload.py
 new file mode 100644
-index 0000000..b5cf971
+index 0000000..74059fd
 --- /dev/null
 +++ b/openpilot/selfdrive/ui/sunnypilot/tests/test_trip_upload.py
-@@ -0,0 +1,851 @@
+@@ -0,0 +1,866 @@
 +"""
 +Copyright (c) 2021-, sunnypilot, and a number of other contributors.
 +
@@ -5174,6 +5174,8 @@ index 0000000..b5cf971
 +import gzip
 +import json
 +import os
++import subprocess
++import sys
 +import tempfile
 +import threading
 +import unittest
@@ -5448,6 +5450,19 @@ index 0000000..b5cf971
 +    self.run_out(worker)
 +    self.assertEqual(self.store.have, {ROUTE: {1}})
 +    self.assertTrue(worker.synced)
++    self.assertEqual(self.site.reports[-1], {"driving": False, "done": True, "left": 0, "look": [], "lost": 1})
++
++  def test_the_reading_program_ends_well(self):
++    # with much to clean up at the end, as after a real minute: that takes longer than the time between two rests
++    code = "\n".join((
++      "import sys",
++      "from openpilot.sunnypilot.selfdrive.ui import trip_reader, trip_upload",
++      "trip_reader.much = [[str(i)] for i in range(1_000_000)]",
++      "trip_reader.minute = lambda path: (1.0, [path], {}, {})",
++      "sys.argv = ['trip_upload', '--read', 'a recording']",
++      "trip_upload.main()"))
++    done = subprocess.run([sys.executable, "-c", code], capture_output=True, timeout=60, check=False)
++    self.assertEqual((done.returncode, done.stdout), (0, b'[1.0,["a recording"],{},{}]'), done.stderr[-500:])
 +
 +  def test_the_status_has_no_secrets(self):
 +    self.record(ROUTE, 0)
@@ -5538,7 +5553,7 @@ index 0000000..b5cf971
 +        raise ValueError
 +      return good(path)
 +    self.run_out(self.worker(reader=reader))
-+    self.assertEqual(self.site.reports[-1], {"driving": False, "done": True, "left": 0, "look": []})
++    self.assertEqual(self.site.reports[-1], {"driving": False, "done": True, "left": 0, "look": [], "lost": 1})
 +
 +  def test_a_site_that_does_not_know_them(self):
 +    self.site.old = True
@@ -9645,10 +9660,10 @@ index 0000000..f6bf304
 +      self._enabled = False
 diff --git a/openpilot/sunnypilot/selfdrive/ui/trip_upload.py b/openpilot/sunnypilot/selfdrive/ui/trip_upload.py
 new file mode 100644
-index 0000000..500958a
+index 0000000..f9f1609
 --- /dev/null
 +++ b/openpilot/sunnypilot/selfdrive/ui/trip_upload.py
-@@ -0,0 +1,665 @@
+@@ -0,0 +1,677 @@
 +"""
 +Copyright (c) 2021-, sunnypilot, and a number of other contributors.
 +
@@ -10028,6 +10043,11 @@ index 0000000..500958a
 +    signal.signal(signal.SIGPROF, self.rest)
 +    signal.setitimer(signal.ITIMER_PROF, WORK, WORK)  # counts only the time that it works
 +
++  def stop(self):
++    """Before the program ends. Python lets go of the signal first, and the next one would end it as if it had failed."""
++    signal.setitimer(signal.ITIMER_PROF, 0)
++    signal.signal(signal.SIGPROF, signal.SIG_IGN)
++
 +  def rest(self, *_):
 +    if not self.is_parked():
 +      self.sleep(min(REST_LONGEST, REST * max(0.0, self.worked() - self.since)))
@@ -10145,13 +10165,16 @@ index 0000000..500958a
 +    """Reports to the site when something changed, and now and then. late: the drive was not sent this time, so this is the sign of life."""
 +    if self.clock() < self.not_before:
 +      return
-+    left = coming(self.root, self.store.have, wall_time()) - sum(n >= TRIES for path, n in self.failed.items() if os.path.exists(path)) if is_parked else 0
++    lost = sum(n >= TRIES for path, n in self.failed.items() if os.path.exists(path))  # tried again after the next start
++    left = coming(self.root, self.store.have, wall_time()) - lost if is_parked else 0
 +    done = is_parked and self.synced and left <= 0
 +    look = self.look(is_parked, done)
-+    kind, since = (is_parked, done, look), self.clock() - self.told_at
++    kind, since = (is_parked, done, look, lost), self.clock() - self.told_at
 +    if kind == self.told and not late and since < (TELL_EVERY if is_parked and not done else TELL_PARKED if is_parked else float("inf")):
 +      return
 +    report = {"driving": not is_parked, "done": done, "left": max(0, left)} | ({"look": list(look)} if look is not None else {})
++    if lost:
++      report["lost"] = lost
 +    if self.online(lambda: self.note("state", report)):
 +      self.told, self.told_at = kind, self.clock()
 +
@@ -10289,9 +10312,13 @@ index 0000000..500958a
 +  a = parser.parse_args()
 +  step_back()
 +  if a.read:
-+    Rests().start()
-+    from openpilot.sunnypilot.selfdrive.ui.trip_reader import minute
-+    json.dump(minute(a.read), sys.stdout, separators=(",", ":"))
++    rests = Rests()
++    rests.start()
++    try:
++      from openpilot.sunnypilot.selfdrive.ui.trip_reader import minute
++      json.dump(minute(a.read), sys.stdout, separators=(",", ":"))
++    finally:
++      rests.stop()
 +    return
 +  s = settings(a.settings)
 +  if s is None:
@@ -10316,10 +10343,10 @@ index 0000000..500958a
 +  main()
 diff --git a/openpilot/sunnypilot/selfdrive/ui/update_notes.py b/openpilot/sunnypilot/selfdrive/ui/update_notes.py
 new file mode 100644
-index 0000000..164467e
+index 0000000..a078b74
 --- /dev/null
 +++ b/openpilot/sunnypilot/selfdrive/ui/update_notes.py
-@@ -0,0 +1,110 @@
+@@ -0,0 +1,112 @@
 +"""
 +Copyright (c) 2021-, sunnypilot, and a number of other contributors.
 +
@@ -10341,6 +10368,8 @@ index 0000000..164467e
 +from openpilot.common.swaglog import cloudlog
 +
 +NOTES = (
++  (18, ("Drives arrive on your own site again. Since note 13 most minutes were read and then thrown away",
++        "Your own site says so when minutes of a drive could not be read")),
 +  (17, ("The home screen shows a charge: how full, how fast and how long", "Your own site keeps backups of your settings and your totals",
 +        "Your own site can alert your phone about the 12 volt battery and the tires", "A drive without GPS is no longer left out there",
 +        "All of this only if you set up a site")),
